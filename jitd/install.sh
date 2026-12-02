@@ -63,7 +63,8 @@ main() {
 	local file="jitd-linux-$arch"
 	local tmp
 	tmp="$(mktemp -d)"
-	trap 'rm -rf "$tmp"' EXIT
+	# Expanded now: tmp is local to main, gone when the EXIT trap runs.
+	trap "rm -rf '$tmp'" EXIT
 
 	log "downloading $file ($version) from $repo"
 	curl -fsSL -o "$tmp/$file" "$base/$file"
