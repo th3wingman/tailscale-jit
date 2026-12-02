@@ -52,6 +52,7 @@ func main() {
 	policySnippet := flag.Bool("policy-snippet", false, "print the policy-file snippet for the current approval flows and exit")
 	admins := flag.String("admins", "", "comma-separated principals who may manage approval flows and see every request (logins, group:, okta:, tag:); nobody if empty")
 	https := flag.Bool("https", false, "serve HTTPS on :443 with a Tailscale certificate (needs HTTPS enabled for the tailnet); :80 then redirects")
+	extraHosts := flag.String("extra-hosts", "", "comma-separated extra host names jitd answers to, besides its tailnet name and addresses (e.g. a name your own DNS points at it). Links jitd sends still use its tailnet name")
 	verbose := flag.Bool("verbose", false, "log tsnet backend and every HTTP request")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: jitd [flags]\n\njitd grants just-in-time access on a tailnet. "+
@@ -420,7 +421,7 @@ func main() {
 		Google:   googleSetup,
 		JITTag:   *jitTag,
 		BaseURL:  scheme + "://" + cmp.Or(dns, *hostname),
-		Hosts:    append([]string{*hostname, dns, strings.Split(dns, ".")[0]}, ips...),
+		Hosts:    append(append([]string{*hostname, dns, strings.Split(dns, ".")[0]}, ips...), splitHosts(*extraHosts)...),
 		Log:      log,
 	}
 	// Slack, if set up (on the Slack page or in the env file): jitd dials
@@ -488,4 +489,15 @@ func defaultEnvFile() string {
 		return "jitd.env"
 	}
 	return filepath.Join(dir, "jitd", "env")
+}
+
+// splitHosts parses -extra-hosts: names separated by commas, blanks dropped.
+func splitHosts(s string) []string {
+	var out []string
+	for _, h := range strings.Split(s, ",") {
+		if h = strings.TrimSuffix(strings.TrimSpace(h), "."); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }

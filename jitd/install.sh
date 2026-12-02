@@ -21,7 +21,9 @@
 #                  as it is unless this is set, which rewrites it.
 #   JITD_VERSION   release tag, e.g. v0.8.0. Default: latest.
 #   JITD_REPO      GitHub repo with the releases. Default: atoonk/tailscale-jit.
-#   JITD_FLAGS     extra jitd flags, e.g. "-https" or "-hostname jit2".
+#   JITD_FLAGS     extra jitd flags, e.g. "-https" or "-extra-hosts jit.corp".
+#                  Applied when the unit is written (first install, or with
+#                  JITD_ADMINS set).
 set -euo pipefail
 
 # Everything runs from main, called on the last line, so a truncated
