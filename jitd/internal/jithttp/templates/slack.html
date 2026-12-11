@@ -14,7 +14,12 @@
   <h2>Connect Slack</h2>
   <ol class="steps">
     <li><b>Create the Slack app.</b> This opens Slack with the app filled in: its name, the bot, Socket Mode, the <code>/jit</code> command and the permissions jitd needs. Pick your workspace and click <b>Create</b>.
-      <div><a class="btn primary" href="{{$st.ManifestURL}}" target="_blank" rel="noopener">Create the Slack app</a></div></li>
+      <div><a class="btn primary" href="{{$st.ManifestURL}}" target="_blank" rel="noopener">Create the Slack app</a></div>
+      <details><summary>Slack opened an empty app?</summary>
+        <p>Choose <b>Create New App → Paste a manifest</b> (<b>From a manifest</b> on older pages), pick the <b>JSON</b> tab, replace what is there with this, then <b>Next</b> and <b>Create</b>.</p>
+        <button class="btn sm" type="button" data-copy="slackmanifest">Copy</button>
+        <div class="scroll"><pre class="code" id="slackmanifest">{{$st.ManifestJSON}}</pre></div>
+      </details></li>
     <li><b>Install it.</b> On the app's page, open <b>Install App</b>, click <b>Install to <i>your workspace</i></b> and allow it. If it says <b>Request to Install</b>, a workspace admin has to approve the app first. Then open <b>OAuth &amp; Permissions</b> and copy the <b>Bot User OAuth Token</b>; it starts with <code>xoxb-</code>.</li>
     <li><b>Make an app-level token.</b> Under <b>Basic Information → App-Level Tokens</b>, click <b>Generate Token and Scopes</b>, name it <i>jitd</i>, add the <code>connections:write</code> scope and copy the token; it starts with <code>xapp-</code>.</li>
     <li><b>Paste both here.</b>

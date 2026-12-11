@@ -68,6 +68,9 @@ type Status struct {
 	ConnectedAt    time.Time `json:"connected_at,omitzero"`
 	// ManifestURL creates the Slack app with everything jitd needs.
 	ManifestURL string `json:"manifest_url"`
+	// ManifestJSON is the same app as a manifest to paste, for when Slack
+	// opens its "create app" page without it.
+	ManifestJSON string `json:"manifest_json"`
 }
 
 // Connected reports whether the socket is up.

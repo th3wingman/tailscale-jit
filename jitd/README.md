@@ -923,7 +923,10 @@ minutes and no restart:
 
 1. **Create the Slack app.** The button opens Slack's "create app" page
    already filled in (the bot, Socket Mode, the `/jit` command and the
-   permissions). Pick your workspace and click Create.
+   permissions). Pick your workspace and click Create. If Slack opens an
+   empty app instead, choose **Create New App → Paste a manifest**, pick
+   **JSON** and paste [`slack/manifest.json`](slack/manifest.json) (the
+   Slack page has a Copy button for it too).
 2. **Install it** (Install App → Install to *your workspace*; if it says
    Request to Install, a workspace admin approves it first), then copy the
    **Bot User OAuth Token** (`xoxb-…`, under OAuth & Permissions).
@@ -934,6 +937,23 @@ minutes and no restart:
 
 Then pick a channel on each approval flow's page, and optionally have jitd
 send each approver a direct message.
+
+**Fewer permissions.** If your workspace reviews every scope, paste
+[`slack/manifest-minimal.json`](slack/manifest-minimal.json) instead. It
+leaves out `commands` (no `/jit`) and `chat:write.public`, so
+`/invite @JIT access` into every channel it should post to, public ones
+included. Approving from messages and direct messages work the same.
+
+| Scope | What jitd uses it for |
+|---|---|
+| `chat:write` | post and update request messages |
+| `users:read`, `users:read.email` | who clicked, matched to a Tailscale login by email |
+| `im:write` | direct messages to approvers |
+| `channels:read`, `groups:read` | the channel picker on the flow form, and the channel check |
+| `chat:write.public` | post to public channels without an invite (full manifest only) |
+| `commands` | `/jit` (full manifest only) |
+
+The app-level token needs `connections:write` either way.
 
 - **Nothing new to expose.** jitd connects out to Slack (Socket Mode) over
   the host's internet connection, like its Tailscale API calls. Slack never

@@ -241,7 +241,7 @@ func (b *Bot) Status() Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := Status{
-		Source: b.source, EnvFile: b.EnvFile, State: "off", ManifestURL: ManifestURL(),
+		Source: b.source, EnvFile: b.EnvFile, State: "off", ManifestURL: ManifestURL(), ManifestJSON: ManifestJSON(Manifest()),
 		TeamName: b.settings.TeamName, TeamURL: b.settings.TeamURL, BotName: b.settings.BotName,
 		BotTokenHint: hint(b.settings.BotToken), AppTokenHint: hint(b.settings.AppToken),
 		AllowedDomains: jit.OrEmpty(slices.Clone(b.settings.AllowedDomains)),
