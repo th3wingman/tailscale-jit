@@ -150,9 +150,11 @@ function slackBody(f) {
   const ch = f.slack_channel;
   if (!ch) return undefined;
   const opt = ch.selectedOptions[0];
+  const none = ch.value === "none"; // "" follows the default channel
   return {
-    channel: ch.value,
+    channel: none ? "" : ch.value,
     channel_name: (opt && opt.dataset.name) || "",
+    no_channel: none,
     dm_approvers: f.slack_dm.checked,
     browser_only: f.slack_browser_only.checked,
   };
@@ -177,6 +179,12 @@ document.addEventListener("submit", async (ev) => {
     } else if (f.dataset.form === "slack-domains") {
       await api("PUT", "/v1/slack/domains", { allowed_domains: list(f.allowed_domains.value) });
       flash("Saved.", true);
+    } else if (f.dataset.form === "slack-default") {
+      const opt = f.channel.selectedOptions[0];
+      await api("PUT", "/v1/slack/default", { channel: f.channel.value, channel_name: (opt && opt.dataset.name) || "" });
+      location.reload();
+    } else if (f.dataset.form === "slack-flows") {
+      await slackFlows(f);
     } else if (f.dataset.form === "slack-test") {
       await api("POST", "/v1/slack/test", { channel: f.channel.value });
       flash("Sent. Have a look in Slack.", true);
@@ -680,4 +688,46 @@ for (const kind of ["okta", "google"]) (() => {
       b.disabled = false;
     }
   });
+})();
+
+// Slack page: pick approval flows with the checkboxes, then change their
+// channel, direct messages or browser-only setting together.
+async function slackFlows(f) {
+  const ids = [...document.querySelectorAll("input[name=slackflow]:checked")].map((c) => c.value);
+  if (!ids.length) throw new Error("Pick at least one approval flow.");
+  const body = { workflow_ids: ids };
+  const route = f.route.value;
+  if (route.startsWith("C") || route.startsWith("G")) {
+    body.route = "channel";
+    body.channel = route;
+    body.channel_name = f.route.selectedOptions[0].dataset.name || "";
+  } else if (route) {
+    body.route = route;
+  }
+  for (const k of ["dm_approvers", "browser_only"]) {
+    if (f[k].value) body[k] = f[k].value === "on";
+  }
+  if (!body.route && body.dm_approvers === undefined && body.browser_only === undefined) {
+    throw new Error("Pick what to change.");
+  }
+  const out = await api("POST", "/v1/slack/flows", body);
+  flash("Changed " + out.changed + " approval flow" + (out.changed === 1 ? "" : "s") + ".", true);
+  setTimeout(() => location.reload(), 600);
+}
+
+(() => {
+  const all = document.getElementById("slackflowsall");
+  if (!all) return;
+  const boxes = () => [...document.querySelectorAll("input[name=slackflow]")];
+  const bar = document.getElementById("slackflowsbar");
+  const sync = () => {
+    const n = boxes().filter((c) => c.checked).length;
+    all.checked = n > 0 && n === boxes().length;
+    all.indeterminate = n > 0 && n < boxes().length;
+    bar.hidden = n === 0;
+    bar.querySelector("[data-count]").textContent = n + " selected";
+  };
+  all.addEventListener("change", () => { boxes().forEach((c) => (c.checked = all.checked)); sync(); });
+  document.addEventListener("change", (ev) => { if (ev.target.name === "slackflow") sync(); });
+  sync();
 })();

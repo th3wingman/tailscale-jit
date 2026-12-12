@@ -935,8 +935,12 @@ minutes and no restart:
 4. **Paste both** on the Slack page, with the email domains your people use
    in Slack, and click Connect.
 
-Then pick a channel on each approval flow's page, and optionally have jitd
-send each approver a direct message.
+Then set a **default channel** on the Slack page: every flow without a
+channel of its own posts there, and the requests already waiting are posted
+when you save it. To send a flow somewhere else, pick its channel on the
+flow's page (an override), or **No channel** to keep it out of every
+channel. On the Slack page you can also tick several flows and change their
+channel, direct messages to approvers or browser-only setting in one go.
 
 **Fewer permissions.** If your workspace reviews every scope, paste
 [`slack/manifest-minimal.json`](slack/manifest-minimal.json) instead. It
@@ -1316,6 +1320,7 @@ In the API, an approval flow is called a *workflow*.
 | `GET/PUT/DELETE /v1/okta`, `POST /v1/okta/check` | the Okta connection (admins): its status, save credentials (tested first), remove them, try them again or test a group; keys and tokens are never returned |
 | `GET/PUT/DELETE /v1/google`, `POST /v1/google/check` | the Google connection (admins): its status, save the service account key and its limits (tested first), remove them, try them again or test a group; the key is never returned |
 | `GET /v1/slack`, `POST /v1/slack/connect` · `disconnect` · `test`, `PUT /v1/slack/domains`, `GET /v1/slack/channels` · `check` | the Slack connection (admins); tokens are never returned |
+| `PUT /v1/slack/default`, `POST /v1/slack/flows` | the default channel, and the Slack settings of several flows at once: `{workflow_ids, route: default\|none\|channel, channel, dm_approvers, browser_only}` (admins) |
 
 Errors look like `{"error": {"code": "...", "message": "..."}}`. Some carry
 `request_id` and `url`, for example when you ask twice and jitd points you

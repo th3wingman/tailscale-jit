@@ -349,6 +349,29 @@ func (s *Server) Handler() http.Handler {
 		out, err := s.Slack.SetDomains(id, in.AllowedDomains)
 		s.reply(w, http.StatusOK, out, err)
 	}))
+	mux.HandleFunc("PUT /v1/slack/default", s.withSlack(func(w http.ResponseWriter, r *http.Request, id jit.Identity) {
+		var in struct {
+			Channel     string `json:"channel"`
+			ChannelName string `json:"channel_name"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Slack.SetDefaultChannel(r.Context(), id, in.Channel, in.ChannelName)
+		s.reply(w, http.StatusOK, out, err)
+	}))
+	mux.HandleFunc("POST /v1/slack/flows", s.withSlack(func(w http.ResponseWriter, r *http.Request, id jit.Identity) {
+		var in slackbot.FlowsInput
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err := s.Slack.SetFlows(id, in)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"changed": len(out)})
+	}))
 	mux.HandleFunc("GET /v1/slack/channels", s.withSlack(func(w http.ResponseWriter, r *http.Request, _ jit.Identity) {
 		cs, err := s.Slack.Channels(r.Context())
 		if err != nil {

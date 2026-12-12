@@ -2,6 +2,7 @@ package jithttp
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"fmt"
 	"html/template"
@@ -234,6 +235,8 @@ type slackField struct {
 	// Missing is the flow's channel when it is not among Channels (deleted,
 	// or private and the bot was removed).
 	Missing string
+	// Default is the default channel's name, "" when there is none.
+	Default string
 }
 
 // slackField builds the flow form's Slack part for w.
@@ -241,7 +244,11 @@ func (s *Server) slackField(r *http.Request, w *jit.Workflow) *slackField {
 	if s.Slack == nil {
 		return nil
 	}
-	f := &slackField{Connected: s.Slack.Status().Configured()}
+	st := s.Slack.Status()
+	f := &slackField{Connected: st.Configured()}
+	if st.DefaultChannel != "" {
+		f.Default = "#" + cmp.Or(st.DefaultChannelName, st.DefaultChannel)
+	}
 	if f.Connected {
 		cs, err := s.Slack.Channels(r.Context())
 		if err != nil {
@@ -533,6 +540,11 @@ type slackPageData struct {
 	// Domain is the admin's own email domain, the first guess for the
 	// allowed domains.
 	Domain string
+}
+
+// HasChannel reports whether id is among the channels the bot can see.
+func (d slackPageData) HasChannel(id string) bool {
+	return slices.ContainsFunc(d.Channels, func(c slack.Channel) bool { return c.ID == id })
 }
 
 func (s *Server) slackPage(r *http.Request, admin jit.Identity) slackPageData {

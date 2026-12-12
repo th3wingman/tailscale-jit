@@ -71,6 +71,10 @@ type Status struct {
 	// ManifestJSON is the same app as a manifest to paste, for when Slack
 	// opens its "create app" page without it.
 	ManifestJSON string `json:"manifest_json"`
+	// DefaultChannel is where flows without a channel of their own post
+	// (see Routing); empty when there is none.
+	DefaultChannel     string `json:"default_channel,omitempty"`
+	DefaultChannelName string `json:"default_channel_name,omitempty"`
 }
 
 // Connected reports whether the socket is up.

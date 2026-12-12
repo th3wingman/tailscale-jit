@@ -389,6 +389,41 @@ func (s *Service) UpdateWorkflow(id string, w Workflow) (*Workflow, error) {
 	return out, err
 }
 
+// UpdateWorkflowSlack changes only where flow id is announced in Slack:
+// set edits a copy of its Slack settings (zero when it has none). Unlike
+// UpdateWorkflow it touches nothing else, so the Slack page can change many
+// flows at once without the Okta and Google lookups or the pending-request
+// rules a full edit runs.
+func (s *Service) UpdateWorkflowSlack(id, by string, set func(*WorkflowSlack)) (*Workflow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out *Workflow
+	err := s.Store.Update(func(d *Data) error {
+		old, ok := d.Workflows[id]
+		if !ok {
+			return notFound("workflow %q not found", id)
+		}
+		w := clone(old)
+		sl := WorkflowSlack{}
+		if w.Slack != nil {
+			sl = *w.Slack
+		}
+		set(&sl)
+		w.Slack = (&sl).normalized()
+		if w.Slack != nil && w.Slack.Channel != "" && !slackChannelRE.MatchString(w.Slack.Channel) {
+			return badRequest("invalid Slack channel ID %q: pick a channel from the list", w.Slack.Channel)
+		}
+		w.UpdatedAt, w.UpdatedBy = s.now(), by
+		d.Workflows[id] = w
+		out = clone(w)
+		return nil
+	})
+	if err == nil {
+		s.Log.Info("approval flow Slack settings changed", "id", id, "name", out.Name, "by", by, "slack", out.Slack)
+	}
+	return out, err
+}
+
 // attributeFree rejects a second flow for the same attribute: revoking one
 // would silently leave the other's access in place.
 func attributeFree(d *Data, attr, selfID string) error {
