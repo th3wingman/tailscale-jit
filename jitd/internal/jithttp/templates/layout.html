@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · Tailscale JIT access</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/prefs.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -40,6 +41,14 @@
   </div>
 </aside>
 <main data-changes="{{.Changes}}">
+  <div class="prefs">
+    <button type="button" class="theme" aria-label="Dark theme" aria-pressed="false">Dark</button>
+    <div class="seg" role="group" aria-label="Text size">
+      <button type="button" data-size="s" aria-label="Small text" aria-pressed="false">S</button>
+      <button type="button" data-size="m" aria-label="Medium text" aria-pressed="true">M</button>
+      <button type="button" data-size="l" aria-label="Large text" aria-pressed="false">L</button>
+    </div>
+  </div>
   <div id="flash" class="flash" hidden></div>
   {{range $b := .Banners}}<div class="flash error" id="{{$b.Key}}-problems"><b>{{$b.Label}} needs a look.</b>
     {{range $b.Bad}}<div>{{.Text}}{{with .RequestID}} · <a href="/requests/{{.}}">open the request</a>{{end}}</div>{{end}}
