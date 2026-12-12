@@ -35,6 +35,11 @@ type Bot struct {
 	// held while the old socket stops; mu is not (see apply).
 	applyMu sync.Mutex
 
+	// syncMu serialises sync: two at once on one request both see no
+	// message yet and both post. The worker runs them one at a time; this
+	// also covers reconcile called from anywhere else.
+	syncMu sync.Mutex
+
 	mu       sync.Mutex
 	parent   context.Context
 	settings Settings
@@ -504,6 +509,8 @@ func (b *Bot) worker(ctx context.Context) {
 // request is pending and was not announced yet, and updates the ones that
 // were.
 func (b *Bot) sync(ctx context.Context, api slack.API, id string) {
+	b.syncMu.Lock()
+	defer b.syncMu.Unlock()
 	r := b.Svc.Request(id)
 	if r == nil {
 		return
