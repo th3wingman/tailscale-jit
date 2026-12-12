@@ -1252,6 +1252,7 @@ expired attribute about a minute after the expiry time (we measured about
 | `-policy-snippet` | | print the policy snippet for the current flows and exit |
 | `-ts-api` | `https://api.tailscale.com` | Tailscale API base URL, for testing |
 | `-verbose` | off | log the tsnet backend and every HTTP request |
+| `-version` | | print the version and exit |
 
 Environment variables fill in whatever the env file doesn't set, which is
 handy in a container. `TS_AUTHKEY` is only needed on the first start. An API

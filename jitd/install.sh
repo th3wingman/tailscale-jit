@@ -14,6 +14,14 @@
 #
 # Upgrade (keeps the unit, state, database and env file):
 #   curl -fsSL .../jitd/install.sh | sudo bash
+#   From a fork's release:
+#   curl -fsSL .../jitd/install.sh \
+#     | sudo JITD_REPO=you/tailscale-jit JITD_VERSION=v0.8.1-x.1 bash
+#   Before swapping the binary it backs up jit.db to jit-upgrade-backup.db
+#   (online with sqlite3, else by stopping jitd and copying it) and keeps the
+#   old binary as jitd.prev. It refuses a jitd.service that runs another
+#   binary or state directory than the ones below, rather than install a
+#   second jitd beside it.
 #
 # Environment:
 #   JITD_ADMINS    -admins value. Default on first install: group:jit-admins
@@ -50,6 +58,8 @@ main() {
 	*) die "unsupported architecture $(uname -m); jitd ships linux amd64 and arm64" ;;
 	esac
 
+	check_unit "$bin" "$state"
+
 	local first=1
 	[ -d "$state/tsnet-state" ] && first=0
 	if [ ! -f "$unit" ] && [ -z "$admins" ]; then
@@ -74,6 +84,7 @@ main() {
 	(cd "$tmp" && grep " $file\$" SHA256SUMS | sha256sum -c --status -) ||
 		die "checksum mismatch for $file; not installing"
 	log "checksum OK"
+	chmod 755 "$tmp/$file"
 
 	if ! id jitd >/dev/null 2>&1; then
 		log "creating system user jitd"
@@ -106,14 +117,23 @@ EOF
 
 	local running=0
 	systemctl is-active --quiet jitd && running=1
+	local upgraded=0 old_version="" new_version
+	new_version="$(binary_version "$tmp/$file")"
 	if [ -x "$bin" ] && ! cmp -s "$bin" "$tmp/$file"; then
+		upgraded=1
+		old_version="$(binary_version "$bin")"
+		log "upgrading jitd $old_version -> $new_version"
+		# The database upgrade is one-way, so no backup, no new binary.
+		if [ -f "$state/jit.db" ]; then
+			backup_db "$state"
+		fi
 		# Keep what was serving, for a one-command rollback (README: Going back).
 		cp -a "$bin" "$bin.prev"
 		log "previous binary kept at $bin.prev"
-		if [ -f "$state/jit.db" ] && command -v sqlite3 >/dev/null; then
-			sudo_jitd "umask 077; sqlite3 -readonly $state/jit.db '.backup $state/jit-upgrade-backup.db'" &&
-				log "database backed up to $state/jit-upgrade-backup.db"
-		fi
+	elif [ -x "$bin" ]; then
+		log "jitd $new_version is already installed; restarting it"
+	else
+		log "installing jitd $new_version"
 	fi
 	install -m 755 "$tmp/$file" "$bin"
 
@@ -188,7 +208,54 @@ EOF
 	fi
 
 	journalctl -u jitd --since "$since" -o cat --no-pager | tail -20 >&2
+	if [ "$upgraded" -eq 1 ]; then
+		log "to go back to $old_version:"
+		printf '    sudo install -m 755 %s.prev %s && sudo systemctl reset-failed jitd; sudo systemctl restart jitd\n' "$bin" "$bin" >&2
+		log "if it then says the database was written by a newer jitd, restore $state/jit-upgrade-backup.db (README: Going back)"
+	fi
 	die "jitd did not report serving; check: journalctl -u jitd"
+}
+
+# check_unit refuses an existing jitd.service whose binary or working
+# directory is not the one this script manages: upgrading would install a
+# second jitd beside it and restart the first one unchanged.
+check_unit() {
+	local bin="$1" state="$2"
+	[ "$(systemctl show -p LoadState --value jitd 2>/dev/null)" = loaded ] || return 0
+	local exec wd
+	exec="$(systemctl show -p ExecStart --value jitd | sed -n 's/.*path=\([^ ;]*\).*/\1/p')"
+	wd="$(systemctl show -p WorkingDirectory --value jitd)"
+	if [ -n "$exec" ] && [ "$exec" != "$bin" ]; then
+		die "jitd.service runs $exec, not $bin; upgrade it by hand (README: Upgrading) or point the unit at $bin"
+	fi
+	if [ -n "$wd" ] && [ "$wd" != "$state" ]; then
+		die "jitd.service works in $wd, not $state; upgrade it by hand (README: Upgrading)"
+	fi
+}
+
+# backup_db copies jit.db to jit-upgrade-backup.db: online with sqlite3, or
+# else with jitd stopped, which folds the WAL back into jit.db. Either way a
+# failure stops the upgrade before the binary changes.
+backup_db() {
+	local state="$1" dst="$1/jit-upgrade-backup.db"
+	if command -v sqlite3 >/dev/null; then
+		sudo_jitd "umask 077; sqlite3 -readonly $state/jit.db '.backup $dst'" ||
+			die "could not back up $state/jit.db; not upgrading"
+	else
+		log "sqlite3 not found; stopping jitd to copy the database"
+		systemctl stop jitd
+		sudo_jitd "cp -a $state/jit.db $dst && if [ -f $state/jit.db-wal ]; then cp -a $state/jit.db-wal $dst-wal; else rm -f $dst-wal; fi" ||
+			die "could not back up $state/jit.db; not upgrading (jitd is stopped: sudo systemctl start jitd)"
+	fi
+	log "database backed up to $dst"
+}
+
+# binary_version prints what a jitd binary says it is. Releases before
+# -version existed exit on the unknown flag.
+binary_version() {
+	local v
+	v="$("$1" -version 2>/dev/null)" && [ -n "$v" ] && { printf '%s' "$v"; return; }
+	printf 'unknown'
 }
 
 sudo_jitd() {

@@ -54,12 +54,17 @@ func main() {
 	https := flag.Bool("https", false, "serve HTTPS on :443 with a Tailscale certificate (needs HTTPS enabled for the tailnet); :80 then redirects")
 	extraHosts := flag.String("extra-hosts", "", "comma-separated extra host names jitd answers to, besides its tailnet name and addresses (e.g. a name your own DNS points at it). Links jitd sends still use its tailnet name")
 	verbose := flag.Bool("verbose", false, "log tsnet backend and every HTTP request")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: jitd [flags]\n\njitd grants just-in-time access on a tailnet. "+
 			"Install guide and docs: https://github.com/atoonk/tailscale-jit/tree/main/jitd\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	level := slog.LevelInfo
 	if *verbose {
@@ -345,7 +350,7 @@ func main() {
 			log.Warn("cannot create an auth key for the node through the federated identity; a node that has not joined yet will wait for a login", "err", err)
 		}
 	}
-	log.Info("starting tsnet node", "hostname", *hostname, "state_dir", *stateDir, "auth_key_set", os.Getenv("TS_AUTHKEY") != "", "federated_auth_key", deleteNodeKey != nil)
+	log.Info("starting tsnet node", "version", version, "hostname", *hostname, "state_dir", *stateDir, "auth_key_set", os.Getenv("TS_AUTHKEY") != "", "federated_auth_key", deleteNodeKey != nil)
 	st, err := srv.Up(ctx)
 	if deleteNodeKey != nil {
 		if err := deleteNodeKey(context.WithoutCancel(ctx)); err != nil {
