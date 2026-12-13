@@ -923,7 +923,10 @@ minutes and no restart:
 
 1. **Create the Slack app.** The button opens Slack's "create app" page
    already filled in (the bot, Socket Mode, the `/jit` command and the
-   permissions). Pick your workspace and click Create.
+   permissions). Pick your workspace and click Create. If Slack opens an
+   empty app instead, choose **Create New App → Paste a manifest**, pick
+   **JSON** and paste [`slack/manifest.json`](slack/manifest.json) (the
+   Slack page has a Copy button for it too).
 2. **Install it** (Install App → Install to *your workspace*; if it says
    Request to Install, a workspace admin approves it first), then copy the
    **Bot User OAuth Token** (`xoxb-…`, under OAuth & Permissions).
@@ -932,8 +935,29 @@ minutes and no restart:
 4. **Paste both** on the Slack page, with the email domains your people use
    in Slack, and click Connect.
 
-Then pick a channel on each approval flow's page, and optionally have jitd
-send each approver a direct message.
+Then set a **default channel** on the Slack page: every flow without a
+channel of its own posts there, and the requests already waiting are posted
+when you save it. To send a flow somewhere else, pick its channel on the
+flow's page (an override), or **No channel** to keep it out of every
+channel. On the Slack page you can also tick several flows and change their
+channel, direct messages to approvers or browser-only setting in one go.
+
+**Fewer permissions.** If your workspace reviews every scope, paste
+[`slack/manifest-minimal.json`](slack/manifest-minimal.json) instead. It
+leaves out `commands` (no `/jit`) and `chat:write.public`, so
+`/invite @JIT access` into every channel it should post to, public ones
+included. Approving from messages and direct messages work the same.
+
+| Scope | What jitd uses it for |
+|---|---|
+| `chat:write` | post and update request messages |
+| `users:read`, `users:read.email` | who clicked, matched to a Tailscale login by email |
+| `im:write` | direct messages to approvers |
+| `channels:read`, `groups:read` | the channel picker on the flow form, and the channel check |
+| `chat:write.public` | post to public channels without an invite (full manifest only) |
+| `commands` | `/jit` (full manifest only) |
+
+The app-level token needs `connections:write` either way.
 
 - **Nothing new to expose.** jitd connects out to Slack (Socket Mode) over
   the host's internet connection, like its Tailscale API calls. Slack never
@@ -1232,6 +1256,7 @@ expired attribute about a minute after the expiry time (we measured about
 | `-policy-snippet` | | print the policy snippet for the current flows and exit |
 | `-ts-api` | `https://api.tailscale.com` | Tailscale API base URL, for testing |
 | `-verbose` | off | log the tsnet backend and every HTTP request |
+| `-version` | | print the version and exit |
 
 Environment variables fill in whatever the env file doesn't set, which is
 handy in a container. `TS_AUTHKEY` is only needed on the first start. An API
@@ -1295,6 +1320,7 @@ In the API, an approval flow is called a *workflow*.
 | `GET/PUT/DELETE /v1/okta`, `POST /v1/okta/check` | the Okta connection (admins): its status, save credentials (tested first), remove them, try them again or test a group; keys and tokens are never returned |
 | `GET/PUT/DELETE /v1/google`, `POST /v1/google/check` | the Google connection (admins): its status, save the service account key and its limits (tested first), remove them, try them again or test a group; the key is never returned |
 | `GET /v1/slack`, `POST /v1/slack/connect` · `disconnect` · `test`, `PUT /v1/slack/domains`, `GET /v1/slack/channels` · `check` | the Slack connection (admins); tokens are never returned |
+| `PUT /v1/slack/default`, `POST /v1/slack/flows` | the default channel, and the Slack settings of several flows at once: `{workflow_ids, route: default\|none\|channel, channel, dm_approvers, browser_only}` (admins) |
 
 Errors look like `{"error": {"code": "...", "message": "..."}}`. Some carry
 `request_id` and `url`, for example when you ask twice and jitd points you

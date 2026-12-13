@@ -14,7 +14,12 @@
   <h2>Connect Slack</h2>
   <ol class="steps">
     <li><b>Create the Slack app.</b> This opens Slack with the app filled in: its name, the bot, Socket Mode, the <code>/jit</code> command and the permissions jitd needs. Pick your workspace and click <b>Create</b>.
-      <div><a class="btn primary" href="{{$st.ManifestURL}}" target="_blank" rel="noopener">Create the Slack app</a></div></li>
+      <div><a class="btn primary" href="{{$st.ManifestURL}}" target="_blank" rel="noopener">Create the Slack app</a></div>
+      <details><summary>Slack opened an empty app?</summary>
+        <p>Choose <b>Create New App → Paste a manifest</b> (<b>From a manifest</b> on older pages), pick the <b>JSON</b> tab, replace what is there with this, then <b>Next</b> and <b>Create</b>.</p>
+        <button class="btn sm" type="button" data-copy="slackmanifest">Copy</button>
+        <div class="scroll"><pre class="code" id="slackmanifest">{{$st.ManifestJSON}}</pre></div>
+      </details></li>
     <li><b>Install it.</b> On the app's page, open <b>Install App</b>, click <b>Install to <i>your workspace</i></b> and allow it. If it says <b>Request to Install</b>, a workspace admin has to approve the app first. Then open <b>OAuth &amp; Permissions</b> and copy the <b>Bot User OAuth Token</b>; it starts with <code>xoxb-</code>.</li>
     <li><b>Make an app-level token.</b> Under <b>Basic Information → App-Level Tokens</b>, click <b>Generate Token and Scopes</b>, name it <i>jitd</i>, add the <code>connections:write</code> scope and copy the token; it starts with <code>xapp-</code>.</li>
     <li><b>Paste both here.</b>
@@ -45,13 +50,28 @@
 <div class="grid2 wide-left">
 <div>
 <section class="card">
-  <div class="cardhead"><h2>Approval flows</h2><span class="muted small">Set the channel on each flow's page.</span></div>
+  <h2>Default channel</h2>
+  <form class="actions" data-form="slack-default">
+    <select name="channel" class="grow" aria-label="Default channel">
+      <option value="">No default channel</option>
+      {{range $d.Channels}}<option value="{{.ID}}" data-name="{{.Name}}" {{if eq .ID $st.DefaultChannel}}selected{{end}}>{{if .IsPrivate}}🔒 {{else}}# {{end}}{{.Name}}</option>{{end}}
+      {{if $st.DefaultChannel}}{{if not ($d.HasChannel $st.DefaultChannel)}}<option value="{{$st.DefaultChannel}}" data-name="{{$st.DefaultChannelName}}" selected>#{{or $st.DefaultChannelName $st.DefaultChannel}} (not found in Slack)</option>{{end}}{{end}}
+    </select>
+    <button class="btn" type="submit">Save</button>
+  </form>
+  <p class="muted small">Flows without a channel of their own post here. Give a flow its own channel to override it, or <b>No channel</b> to keep it out of every channel. Saving posts the requests already waiting on flows that follow it.</p>
+</section>
+
+<section class="card">
+  <div class="cardhead"><h2>Approval flows</h2><span class="muted small">Tick flows to change them together, or open one to edit it.</span></div>
   {{with $d.CheckErr}}<div class="error">Could not check with Slack: {{.}}</div>{{end}}
   <table class="plain slackflows">
+    {{if $d.Flows}}<tr><td class="sel"><input type="checkbox" id="slackflowsall" aria-label="Select all approval flows"></td><td colspan="2" class="muted small">Select all</td></tr>{{end}}
     {{range $d.Flows}}
     <tr>
+      <td class="sel"><input type="checkbox" name="slackflow" value="{{.WorkflowID}}" aria-label="Select {{.WorkflowName}}"></td>
       <td class="nowrap"><a href="/admin/workflows/{{.WorkflowID}}"><b>{{.WorkflowName}}</b></a>
-        <div class="muted small">{{if .Channel}}#{{or .ChannelName .Channel}}{{else}}no channel{{end}}{{if .DMApprovers}} · DMs to approvers{{end}}{{if .BrowserOnly}} · browser only{{end}}</div>
+        <div class="muted small">{{if .NoChannel}}no channel{{else if .Channel}}#{{or .ChannelName .Channel}} <span class="route">{{if .Default}}default{{else}}override{{end}}</span>{{else}}no channel (no default set){{end}}{{if .DMApprovers}} · DMs to approvers{{end}}{{if .BrowserOnly}} · browser only{{end}}</div>
         {{with .ChannelIssue}}<div class="warn small">⚠ {{.}}</div>{{end}}
       </td>
       <td>
@@ -66,6 +86,24 @@
     <tr><td class="muted">No approval flows yet.</td></tr>
     {{end}}
   </table>
+  <form class="bulkbar" id="slackflowsbar" data-form="slack-flows" hidden>
+    <b data-count></b>
+    <label>Channel
+      <select name="route">
+        <option value="">Keep</option>
+        <option value="default">Default channel{{if $st.DefaultChannel}} (#{{or $st.DefaultChannelName $st.DefaultChannel}}){{end}}</option>
+        <option value="none">No channel</option>
+        {{range $d.Channels}}<option value="{{.ID}}" data-name="{{.Name}}">{{if .IsPrivate}}🔒 {{else}}# {{end}}{{.Name}}</option>{{end}}
+      </select>
+    </label>
+    <label>DMs to approvers
+      <select name="dm_approvers"><option value="">Keep</option><option value="on">On</option><option value="off">Off</option></select>
+    </label>
+    <label>Browser only
+      <select name="browser_only"><option value="">Keep</option><option value="on">On</option><option value="off">Off</option></select>
+    </label>
+    <button class="btn primary" type="submit">Apply</button>
+  </form>
   <p class="muted small">Each approver is matched to a Slack account by email; the login must also own a device on the tailnet. A ⚠ means that person can't decide from Slack (they still can in the browser).</p>
 </section>
 
@@ -114,6 +152,7 @@
     <li>Each approval flow can post new requests to a channel, and send each approver a direct message. The message updates itself as the request is approved, declined, expires or is revoked.</li>
     <li><b>Approve</b> and <b>Decline</b> in Slack run the same checks as the browser: who may approve, no self-approval unless the flow allows it, how many approvals it needs. Revoking stays in the browser.</li>
     <li>In the browser, Tailscale says who you are. In Slack, jitd goes by your Slack email: you must be a full member of this workspace (no guests, no one from a shared channel's other company) with a confirmed email in an allowed domain, that email must be your Tailscale login, and that login must own a device on the tailnet. Decisions made this way are marked <i>via Slack</i> on the request, with the Slack account that made them.</li>
+    <li>Requests go to the flow's own channel, or else the <b>default channel</b>. A flow set to <b>No channel</b> posts to none.</li>
     <li>For a flow that should only be decided in the browser, turn on <b>Browser only</b> on its page: its messages then carry no buttons.</li>
     <li><code>/jit</code> in Slack lists what is waiting for you and your own requests. <code>/jit request</code> asks for access: pick a flow and one of your own devices (Tailscale lists them by your login).</li>
   </ul>

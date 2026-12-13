@@ -10,3 +10,6 @@ jit-data.json
 *.db-wal
 *.db-shm
 *.log
+
+# local agent/tool state
+.pi/

@@ -318,14 +318,18 @@ type ApproverCheck struct {
 
 // FlowCheck is a flow's Slack setup as Slack sees it.
 type FlowCheck struct {
-	WorkflowID   string          `json:"workflow_id"`
-	WorkflowName string          `json:"workflow_name"`
-	Channel      string          `json:"channel,omitempty"`
-	ChannelName  string          `json:"channel_name,omitempty"`
-	ChannelIssue string          `json:"channel_issue,omitempty"`
-	DMApprovers  bool            `json:"dm_approvers"`
-	BrowserOnly  bool            `json:"browser_only"`
-	Approvers    []ApproverCheck `json:"approvers"`
+	WorkflowID   string `json:"workflow_id"`
+	WorkflowName string `json:"workflow_name"`
+	Channel      string `json:"channel,omitempty"`
+	ChannelName  string `json:"channel_name,omitempty"`
+	ChannelIssue string `json:"channel_issue,omitempty"`
+	// Default: Channel is the Slack page's default channel, which the flow
+	// follows. NoChannel: the flow opted out of every channel.
+	Default     bool            `json:"default,omitempty"`
+	NoChannel   bool            `json:"no_channel,omitempty"`
+	DMApprovers bool            `json:"dm_approvers"`
+	BrowserOnly bool            `json:"browser_only"`
+	Approvers   []ApproverCheck `json:"approvers"`
 	// ApproverIssue says why the list of approvers may be incomplete
 	// (group: approvers whose members could not be read).
 	ApproverIssue string `json:"approver_issue,omitempty"`
@@ -352,23 +356,44 @@ func (b *Bot) Check(ctx context.Context) ([]FlowCheck, error) {
 	if err != nil {
 		b.log().Warn("slack: checking approvers' devices", "err", err)
 	}
+	// Many flows share the default channel: ask Slack about each channel once.
+	type chanCheck struct{ name, issue string }
+	checked := map[string]chanCheck{}
+	checkChannel := func(id string) chanCheck {
+		if cc, ok := checked[id]; ok {
+			return cc
+		}
+		var cc chanCheck
+		c, err := api.ChannelInfo(ctx, id)
+		switch {
+		case err != nil:
+			cc.issue = explainPostError(err)
+		case c.IsArchived:
+			cc.issue = "the channel is archived"
+		case c.IsPrivate && !c.IsMember:
+			cc.issue = "the bot is not in this private channel: /invite @" + AppName
+		default:
+			cc.name = c.Name
+		}
+		checked[id] = cc
+		return cc
+	}
+	def := b.Routing()
 	var out []FlowCheck
 	for _, w := range b.Svc.ListWorkflows() {
 		fc := FlowCheck{WorkflowID: w.ID, WorkflowName: w.Name, Approvers: []ApproverCheck{}}
 		if w.Slack != nil {
 			fc.Channel, fc.ChannelName, fc.DMApprovers, fc.BrowserOnly = w.Slack.Channel, w.Slack.ChannelName, w.Slack.DMApprovers, w.Slack.BrowserOnly
+			fc.NoChannel = w.Slack.Channel == "" && w.Slack.NoChannel
+		}
+		if fc.Channel == "" && !fc.NoChannel && def.DefaultChannel != "" {
+			fc.Channel, fc.ChannelName, fc.Default = def.DefaultChannel, def.DefaultChannelName, true
 		}
 		if fc.Channel != "" {
-			c, err := api.ChannelInfo(ctx, fc.Channel)
-			switch {
-			case err != nil:
-				fc.ChannelIssue = explainPostError(err)
-			case c.IsArchived:
-				fc.ChannelIssue = "the channel is archived"
-			case c.IsPrivate && !c.IsMember:
-				fc.ChannelIssue = "the bot is not in this private channel: /invite @" + AppName
-			default:
-				fc.ChannelName = c.Name
+			cc := checkChannel(fc.Channel)
+			fc.ChannelIssue = cc.issue
+			if cc.name != "" {
+				fc.ChannelName = cc.name
 			}
 		}
 		for _, p := range w.Approvers {

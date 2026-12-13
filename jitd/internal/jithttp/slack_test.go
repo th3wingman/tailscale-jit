@@ -15,6 +15,7 @@ import (
 func TestSlackPageAndAPI(t *testing.T) {
 	f := slack.NewFake()
 	f.AddChannel("C0SREONCALL", "sre-oncall", false)
+	f.AddChannel("C0DEFAULT1", "jit-requests", false)
 	f.AddUser("UBOB", "bob@example.com", "Bob")
 	var bot *slackbot.Bot
 	srv, _, h := newTestServerWith(t, func(s *Server) {
@@ -118,6 +119,45 @@ func TestSlackPageAndAPI(t *testing.T) {
 	}
 	if _, body := getPage(t, srv, "alice", "/requests/"+r.ID); !strings.Contains(body, "via Slack") {
 		t.Errorf("request page does not say via Slack: status %s, ephemeral %+v", h.Svc.Request(r.ID).Status, f.EphemeralPosts())
+	}
+
+	// A default channel, and two flows changed at once: one follows the
+	// default, the other overrides it.
+	var other jit.Workflow
+	if code := call(t, srv, "root", "POST", "/v1/workflows", map[string]any{
+		"name": "SSH flow", "attribute": "ssh", "requesters": []string{"autogroup:member"}, "approvers": []string{"bob@example.com"},
+	}, &other); code != 201 {
+		t.Fatalf("create: %d", code)
+	}
+	if code := call(t, srv, "alice", "PUT", "/v1/slack/default", map[string]any{"channel": "C0DEFAULT1"}, nil); code != 403 {
+		t.Errorf("default channel as alice: %d", code)
+	}
+	if code := call(t, srv, "root", "PUT", "/v1/slack/default", map[string]any{"channel": "C0NOTHERE1"}, &e); code != 400 {
+		t.Errorf("unknown default channel: %d %+v", code, e)
+	}
+	if code := call(t, srv, "root", "PUT", "/v1/slack/default", map[string]any{"channel": "C0DEFAULT1"}, nil); code != 200 {
+		t.Fatalf("default channel: %d", code)
+	}
+	var changed struct{ Changed int }
+	if code := call(t, srv, "root", "POST", "/v1/slack/flows", map[string]any{"workflow_ids": []string{wf.ID, other.ID}, "route": "default", "dm_approvers": false}, &changed); code != 200 || changed.Changed != 2 {
+		t.Fatalf("bulk default: %d %+v", code, changed)
+	}
+	if code := call(t, srv, "root", "POST", "/v1/slack/flows", map[string]any{"workflow_ids": []string{other.ID}, "route": "channel", "channel": "C0SREONCALL", "channel_name": "sre-oncall"}, nil); code != 200 {
+		t.Fatalf("bulk override: %d", code)
+	}
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{"/admin/integrations/slack", []string{`data-form="slack-default"`, `value="C0DEFAULT1" data-name="jit-requests" selected`, `#jit-requests <span class="route">default</span>`, `#sre-oncall <span class="route">override</span>`, `id="slackflowsall"`, `data-form="slack-flows"`}},
+		{"/admin/workflows/" + wf.ID, []string{`<option value="" selected>Default channel (#jit-requests)</option>`}},
+	} {
+		_, body := getPage(t, srv, "root", tc.path)
+		for _, w := range tc.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: missing %q", tc.path, w)
+			}
+		}
 	}
 
 	if code := call(t, srv, "root", "POST", "/v1/slack/test", map[string]any{"channel": "C0SREONCALL"}, nil); code != 200 {

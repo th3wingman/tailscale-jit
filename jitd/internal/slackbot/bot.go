@@ -35,6 +35,11 @@ type Bot struct {
 	// held while the old socket stops; mu is not (see apply).
 	applyMu sync.Mutex
 
+	// syncMu serialises sync: two at once on one request both see no
+	// message yet and both post. The worker runs them one at a time; this
+	// also covers reconcile called from anywhere else.
+	syncMu sync.Mutex
+
 	mu       sync.Mutex
 	parent   context.Context
 	settings Settings
@@ -241,7 +246,7 @@ func (b *Bot) Status() Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := Status{
-		Source: b.source, EnvFile: b.EnvFile, State: "off", ManifestURL: ManifestURL(),
+		Source: b.source, EnvFile: b.EnvFile, State: "off", ManifestURL: ManifestURL(), ManifestJSON: ManifestJSON(Manifest()),
 		TeamName: b.settings.TeamName, TeamURL: b.settings.TeamURL, BotName: b.settings.BotName,
 		BotTokenHint: hint(b.settings.BotToken), AppTokenHint: hint(b.settings.AppToken),
 		AllowedDomains: jit.OrEmpty(slices.Clone(b.settings.AllowedDomains)),
@@ -250,6 +255,12 @@ func (b *Bot) Status() Status {
 	if b.sock != nil {
 		s := b.sock.Status()
 		st.State, st.Since, st.LastError = cmp.Or(s.State, "connecting"), s.Since, s.LastError
+	}
+	if b.Svc != nil && b.Svc.Store != nil {
+		var r Routing
+		if _, err := b.Svc.Store.GetSetting(routingKey, &r); err == nil {
+			st.DefaultChannel, st.DefaultChannelName = r.DefaultChannel, r.DefaultChannelName
+		}
 	}
 	return st
 }
@@ -504,6 +515,8 @@ func (b *Bot) worker(ctx context.Context) {
 // request is pending and was not announced yet, and updates the ones that
 // were.
 func (b *Bot) sync(ctx context.Context, api slack.API, id string) {
+	b.syncMu.Lock()
+	defer b.syncMu.Unlock()
 	r := b.Svc.Request(id)
 	if r == nil {
 		return
@@ -515,7 +528,7 @@ func (b *Bot) sync(ctx context.Context, api slack.API, id string) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	switch {
-	case w == nil || w.Slack == nil:
+	case w == nil:
 	case r.Status == jit.StatusPending && !w.AutoApprove:
 		b.announce(cctx, api, r, w)
 	case (r.Status == jit.StatusApproved || r.Status == jit.StatusScheduled) && r.AutoApproved() && len(r.Slack) == 0:
@@ -559,22 +572,23 @@ func (b *Bot) announce(ctx context.Context, api slack.API, r *jit.AccessRequest,
 	has := func(kind string) bool {
 		return slices.ContainsFunc(r.Slack, func(m jit.SlackMessage) bool { return m.Kind == kind })
 	}
-	wantChannel := w.Slack.Channel != "" && !has("channel")
-	wantDMs := w.Slack.DMApprovers && !has("dm") && r.Status == jit.StatusPending // nothing to decide otherwise
+	channel, _ := b.route(w)
+	wantChannel := channel != "" && !has("channel")
+	wantDMs := w.Slack != nil && w.Slack.DMApprovers && !has("dm") && r.Status == jit.StatusPending // nothing to decide otherwise
 	if !wantChannel && !wantDMs {
 		return
 	}
 	msg := b.message(ctx, api, r, w)
 	var posted []jit.SlackMessage
 	if wantChannel {
-		ts, err := api.PostMessage(ctx, w.Slack.Channel, msg)
+		ts, err := api.PostMessage(ctx, channel, msg)
 		if err != nil {
 			why := explainPostError(err)
-			b.log().Warn("slack: posting a request to its channel", "id", r.ID, "channel", w.Slack.Channel, "err", why)
+			b.log().Warn("slack: posting a request to its channel", "id", r.ID, "channel", channel, "err", why)
 			b.setPostFailed(w.ID, why)
 		} else {
 			b.setPostFailed(w.ID, "")
-			posted = append(posted, jit.SlackMessage{Channel: w.Slack.Channel, TS: ts, Kind: "channel"})
+			posted = append(posted, jit.SlackMessage{Channel: channel, TS: ts, Kind: "channel"})
 		}
 	}
 	if wantDMs {

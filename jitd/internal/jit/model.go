@@ -204,9 +204,14 @@ type Workflow struct {
 
 // WorkflowSlack is a flow's Slack settings.
 type WorkflowSlack struct {
-	Channel     string `json:"channel,omitempty"`      // channel ID (C…/G…) new requests are posted to
+	// Channel is the channel ID (C…/G…) new requests are posted to. Empty
+	// means the Slack page's default channel, unless NoChannel is set.
+	Channel     string `json:"channel,omitempty"`
 	ChannelName string `json:"channel_name,omitempty"` // its name when it was picked, for display
-	DMApprovers bool   `json:"dm_approvers,omitempty"` // also send each approver a direct message
+	// NoChannel keeps the flow out of every channel, the default included.
+	// Ignored when Channel is set.
+	NoChannel   bool `json:"no_channel,omitempty"`
+	DMApprovers bool `json:"dm_approvers,omitempty"` // also send each approver a direct message
 	// BrowserOnly leaves the Approve and Decline buttons off the Slack
 	// messages: decisions for this flow are made in the browser, where the
 	// approver is identified by Tailscale, not by their Slack account.
@@ -655,16 +660,31 @@ func (w *Workflow) Normalize() {
 		w.DefaultDuration = min(DefaultMaxDuration, w.MaxDuration)
 	}
 	if w.Slack != nil {
-		w.Slack.Channel = strings.TrimSpace(w.Slack.Channel)
-		w.Slack.ChannelName = strings.TrimPrefix(strings.TrimSpace(w.Slack.ChannelName), "#")
-		if w.Slack.Channel == "" {
-			w.Slack.ChannelName = ""
-		}
-		if *w.Slack == (WorkflowSlack{}) {
-			w.Slack = nil
-		}
+		w.Slack = w.Slack.normalized()
 	}
 }
+
+// normalized trims s, and returns nil for a flow with no Slack settings of
+// its own (it follows the default channel).
+func (s *WorkflowSlack) normalized() *WorkflowSlack {
+	if s == nil {
+		return nil
+	}
+	s.Channel = strings.TrimSpace(s.Channel)
+	s.ChannelName = strings.TrimPrefix(strings.TrimSpace(s.ChannelName), "#")
+	if s.Channel == "" {
+		s.ChannelName = ""
+	} else {
+		s.NoChannel = false
+	}
+	if *s == (WorkflowSlack{}) {
+		return nil
+	}
+	return s
+}
+
+// ValidSlackChannel reports whether id has the shape of a Slack channel ID.
+func ValidSlackChannel(id string) bool { return slackChannelRE.MatchString(id) }
 
 // slackChannelRE is the shape of a Slack conversation ID.
 var slackChannelRE = regexp.MustCompile(`^[CG][A-Z0-9]{6,}$`)
