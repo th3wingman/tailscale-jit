@@ -131,7 +131,7 @@ type Mobile struct {
 	pairs       map[string]MobilePair
 	challenges  map[string]mobileProof
 	streams     map[chan struct{}]MobileDevice
-	pending     map[MobileDevice]map[string]bool // separate seen IDs per enrollment and negotiated inbox
+	pending     map[MobileDevice]mobileInbox // separate seen IDs per enrollment and negotiated inbox
 	changed     chan string
 	overflow    chan struct{} // coalesced reconciliation after a full changed queue
 }
@@ -179,7 +179,7 @@ func NewMobile(s *Service, origin string) (*Mobile, error) {
 			return nil, err
 		}
 	}
-	return &Mobile{authPolicy: state.AuthPolicy, switchAudit: state.SwitchAudit, disabled: state.Disabled, switched: make(chan struct{}), revoked: make(map[string]chan struct{}), svc: s, origin: origin, instance: state.Instance, devices: state.Devices, pairs: map[string]MobilePair{}, challenges: map[string]mobileProof{}, streams: map[chan struct{}]MobileDevice{}, pending: make(map[MobileDevice]map[string]bool), changed: make(chan string, 128), overflow: make(chan struct{}, 1)}, nil
+	return &Mobile{authPolicy: state.AuthPolicy, switchAudit: state.SwitchAudit, disabled: state.Disabled, switched: make(chan struct{}), revoked: make(map[string]chan struct{}), svc: s, origin: origin, instance: state.Instance, devices: state.Devices, pairs: map[string]MobilePair{}, challenges: map[string]mobileProof{}, streams: map[chan struct{}]MobileDevice{}, pending: make(map[MobileDevice]mobileInbox), changed: make(chan string, 128), overflow: make(chan struct{}, 1)}, nil
 }
 func (m *Mobile) Pair(id Identity) (MobilePair, error) {
 	if !mobileHuman(id) {
@@ -335,9 +335,19 @@ func (f Fanout) RequestChanged(r *AccessRequest, e Event) {
 		}
 	}
 }
-func (m *Mobile) RequestChanged(r *AccessRequest, _ Event) {
+func (f Fanout) pendingChanged(id string) {
+	for _, n := range f {
+		if p, ok := n.(pendingNotifier); ok {
+			p.pendingChanged(id)
+		}
+	}
+}
+
+func (m *Mobile) RequestChanged(r *AccessRequest, _ Event) { m.pendingChanged(r.ID) }
+
+func (m *Mobile) pendingChanged(id string) {
 	select {
-	case m.changed <- r.ID:
+	case m.changed <- id:
 	default:
 		// Never block a service mutation. A separate wakeup cannot get lost
 		// even if Run has drained changed since we observed it full.
@@ -394,7 +404,7 @@ func (m *Mobile) closeInvalidLocked() {
 			delete(m.revoked, hash)
 		}
 	}
-	maps.DeleteFunc(m.pending, func(d MobileDevice, _ map[string]bool) bool { return !m.activeLocked(d) })
+	maps.DeleteFunc(m.pending, func(d MobileDevice, _ mobileInbox) bool { return !m.activeLocked(d) })
 	for ch, d := range m.streams {
 		if !m.activeLocked(d) {
 			delete(m.streams, ch)
@@ -403,36 +413,19 @@ func (m *Mobile) closeInvalidLocked() {
 	}
 }
 
-// A terminal request is no longer reviewable. Only signal its removal to
-// enrollments that previously saw it; forget it before later lifecycle events.
-func (m *Mobile) notifyInbox(d MobileDevice, eligible map[string]bool) {
+// Commit only a fresh, authorized snapshot. A concurrent List may already
+// have delivered it, or revocation may have ended this enrollment.
+func (m *Mobile) notifyInbox(d MobileDevice, next mobileInbox) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.activeLocked(d) {
 		return
 	}
-	seen := m.pending[d]
-	if seen == nil {
+	seen, ok := m.pending[d]
+	if !ok || seen.digest == next.digest {
 		return
 	}
-	changed := false
-	for id, ok := range eligible {
-		if !ok && seen[id] {
-			delete(seen, id)
-			changed = true
-		}
-	}
-	for id, ok := range eligible {
-		if ok {
-			changed = true
-			if len(seen) < mobilePendingLimit {
-				seen[id] = true
-			}
-		}
-	}
-	if !changed {
-		return
-	}
+	m.pending[d] = next
 	for ch, subscriber := range m.streams {
 		if subscriber == d {
 			select {
@@ -444,8 +437,17 @@ func (m *Mobile) notifyInbox(d MobileDevice, eligible map[string]bool) {
 }
 
 func (m *Mobile) Run(ctx context.Context) {
+	// External group memberships and failed resolver lookups have no request
+	// event. Use one coalesced tick for all streams, not one poll per phone.
+	refresh := time.NewTicker(time.Minute)
+	defer refresh.Stop()
+	m.run(ctx, refresh.C)
+}
+
+func (m *Mobile) run(ctx context.Context, refresh <-chan time.Time) {
 	// Hold just one bounded batch across owner-lookup failures. While
 	// backing off, further events coalesce in the normal queue/overflow slot.
+	var sweep mobileSweep
 	var retry <-chan time.Time
 	var ids map[string]bool
 	var reconcile bool
@@ -472,6 +474,12 @@ func (m *Mobile) Run(ctx context.Context) {
 			m.mu.Lock()
 			m.closeInvalidLocked()
 			m.mu.Unlock()
+			continue
+		case <-refresh:
+			// Do not bypass outage backoff or starve queued request events.
+			if retry == nil {
+				m.recheckPage(ctx, &sweep)
+			}
 			continue
 		case id := <-changed:
 			ids = map[string]bool{id: true}
@@ -517,40 +525,49 @@ func (m *Mobile) fanout(ctx context.Context, ids map[string]bool, reconcile bool
 	}
 	var scans []mobileInboxScan
 	for d := range active {
+		if ctx.Err() != nil {
+			return false
+		}
 		rec, err := m.record(d)
 		if err != nil || !owners[strings.ToLower(rec.Login)] {
 			continue
 		}
-		eligible := make(map[string]bool, len(ids))
-		for id := range ids {
-			_, err := m.review(ctx, rec.actor(), id, d.OwnCancel)
-			eligible[id] = err == nil
+		m.mu.Lock()
+		seen, seeded := m.pending[d]
+		full := reconcile || len(seen.versions) == mobilePendingLimit
+		if !full {
+			seen.versions = maps.Clone(seen.versions)
 		}
-		if reconcile {
-			// Recheck previously visible IDs for removals, then share one
-			// pending scan across all enrollments to recover lost additions.
-			m.mu.Lock()
-			seen := maps.Clone(m.pending[d])
-			m.mu.Unlock()
-			for id := range seen {
-				if _, checked := eligible[id]; checked {
-					continue
-				}
-				if _, err := m.review(ctx, rec.actor(), id, d.OwnCancel); err != nil {
-					eligible[id] = false
-				}
-			}
-			scans = append(scans, mobileInboxScan{device: d, actor: rec.actor(), seen: seen, changes: eligible})
+		m.mu.Unlock()
+		if !seeded { // revoked after record lookup
 			continue
 		}
-		m.notifyInbox(d, eligible)
+		if full {
+			scans = append(scans, mobileInboxScan{device: d, actor: rec.actor(), next: newMobileInbox()})
+			continue
+		}
+		for id := range ids {
+			seen.remove(id)
+		}
+		for id := range ids {
+			if ctx.Err() != nil {
+				return false
+			}
+			if v, err := m.review(ctx, rec.actor(), id, d.OwnCancel); err == nil {
+				seen.add(v)
+			}
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		m.notifyInbox(d, seen)
 	}
 	if len(scans) > 0 {
-		if err := m.reconcilePending(ctx, scans); err != nil {
+		if err := m.reconcilePending(ctx, scans); err != nil || ctx.Err() != nil {
 			return false
 		}
 		for _, scan := range scans {
-			m.notifyInbox(scan.device, scan.changes)
+			m.notifyInbox(scan.device, scan.next)
 		}
 	}
 	return true

@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -54,8 +53,8 @@ type Handler struct {
 	// Ctx ends all event streams (server shutdown). Defaults to Background.
 	Ctx context.Context
 
-	streams    atomic.Int64
-	mu         sync.Mutex
+	mu         sync.Mutex // guards both stream limits
+	streams    int
 	perDevice  map[string]int
 	nodeRL     limiter
 	enrollRL   limiter // all enrollment attempts (per source and global)
@@ -352,32 +351,39 @@ func (h *Handler) decide(action string) func(http.ResponseWriter, *http.Request,
 }
 
 // events is the WebSocket stream: text "changed" only, scoped to the device.
+func (h *Handler) reserveStream(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.streams >= maxStreams {
+		return "too many streams"
+	}
+	if h.perDevice[id] >= maxPerDevice {
+		return "too many streams for this device"
+	}
+	h.streams++
+	h.perDevice[id]++
+	return ""
+}
+
+func (h *Handler) releaseStream(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.streams--
+	if h.perDevice[id]--; h.perDevice[id] == 0 {
+		delete(h.perDevice, id)
+	}
+}
+
 func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	d, ok := h.authenticate(w, r)
 	if !ok {
 		return
 	}
-	if h.streams.Load() >= maxStreams {
-		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many streams")
+	if reason := h.reserveStream(d.ID); reason != "" {
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", reason)
 		return
 	}
-	h.mu.Lock()
-	if h.perDevice[d.ID] >= maxPerDevice {
-		h.mu.Unlock()
-		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many streams for this device")
-		return
-	}
-	h.perDevice[d.ID]++
-	h.mu.Unlock()
-	h.streams.Add(1)
-	defer func() {
-		h.streams.Add(-1)
-		h.mu.Lock()
-		if h.perDevice[d.ID]--; h.perDevice[d.ID] <= 0 {
-			delete(h.perDevice, d.ID)
-		}
-		h.mu.Unlock()
-	}()
+	defer h.releaseStream(d.ID)
 
 	ch, cancel, err := h.B.Subscribe(d)
 	if err != nil {

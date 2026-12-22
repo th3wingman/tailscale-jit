@@ -381,6 +381,7 @@ func (s *Service) UpdateWorkflow(id string, w Workflow) (*Workflow, error) {
 		return nil
 	})
 	if err == nil {
+		s.notifyPendingWorkflow(id)
 		s.Log.Info("approval flow changed", "id", id, "name", w.Name, "by", w.UpdatedBy, "auto_approve", w.AutoApprove, "was_auto_approve", wasAuto)
 		for _, r := range expired {
 			s.emit(r, r.Timeline[len(r.Timeline)-1])
@@ -419,9 +420,29 @@ func (s *Service) UpdateWorkflowSlack(id, by string, set func(*WorkflowSlack)) (
 		return nil
 	})
 	if err == nil {
+		s.notifyPendingWorkflow(id)
 		s.Log.Info("approval flow Slack settings changed", "id", id, "name", out.Name, "by", by, "slack", out.Slack)
 	}
 	return out, err
+}
+
+// Workflow edits can change pending reviews without a request lifecycle
+// event. Queue only after commit, without fabricating Slack or audit events.
+// These callbacks only enqueue IDs; they must not block or call the store.
+type pendingNotifier interface{ pendingChanged(string) }
+
+func (s *Service) notifyPendingWorkflow(id string) {
+	n, ok := s.Notify.(pendingNotifier)
+	if !ok {
+		return
+	}
+	s.Store.View(func(d *Data) {
+		for _, r := range d.Requests {
+			if r.WorkflowID == id && r.Status == StatusPending {
+				n.pendingChanged(r.ID)
+			}
+		}
+	})
 }
 
 // attributeFree rejects a second flow for the same attribute: revoking one

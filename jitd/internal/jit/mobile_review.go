@@ -172,12 +172,9 @@ func (m *Mobile) List(ctx context.Context, d MobileDevice) (MobileList, error) {
 		return MobileList{}, err
 	}
 	out.NotificationsPaused = !enabled
-	seen := make(map[string]bool)
+	seen := newMobileInbox()
 	for _, v := range out.Requests {
-		if len(seen) >= mobilePendingLimit {
-			break
-		}
-		seen[v.ID] = true
+		seen.add(v)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

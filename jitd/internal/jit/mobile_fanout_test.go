@@ -70,7 +70,7 @@ func TestMobileQueueOverflow(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer unsubscribe()
-			if len(m.pending[unrelated]) != unchanged {
+			if len(m.pending[unrelated].versions) != unchanged {
 				t.Fatal("invalid isolation fixture")
 			}
 			h.svc.Notify = m
@@ -102,7 +102,7 @@ func TestMobileQueueOverflow(t *testing.T) {
 			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.pending[d][r.ID] != (mode == "submit") || len(m.pending[unrelated]) != unchanged {
+			if _, ok := m.pending[d].versions[r.ID]; ok != (mode == "submit") || len(m.pending[unrelated].versions) != unchanged {
 				t.Fatal("incorrect pending tracking")
 			}
 		})

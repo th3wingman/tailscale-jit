@@ -419,11 +419,11 @@ func TestMobileRemovalSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeSecond()
-	if !m.pending[d][r.ID] {
+	if _, ok := m.pending[d].versions[r.ID]; !ok {
 		t.Fatal("subscription did not seed")
 	}
 	delete(m.pending, d)
-	if _, err := m.List(ctx, d); err != nil || !m.pending[d][r.ID] {
+	if _, err := m.List(ctx, d); err != nil || len(m.pending[d].versions) != 1 {
 		t.Fatal("sync did not seed")
 	}
 	h.svc.Notify = m
@@ -438,13 +438,15 @@ func TestMobileRemovalSeed(t *testing.T) {
 			t.Fatal("no removal on seeded stream")
 		}
 	}
-	m.notifyInbox(d, map[string]bool{r.ID: false})
+	m.notifyInbox(d, newMobileInbox())
 	select {
 	case <-ch:
 		t.Fatal("duplicate terminal hint")
 	default:
 	}
-	m.notifyInbox(d, map[string]bool{"new": true})
+	next := newMobileInbox()
+	next.add(MobileReview{ID: "new"})
+	m.notifyInbox(d, next)
 	if err := m.Revoke(bob.Login, d.ID); err != nil {
 		t.Fatal(err)
 	}

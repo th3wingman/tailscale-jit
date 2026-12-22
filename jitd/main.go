@@ -435,7 +435,6 @@ func main() {
 	// out to Slack, so nothing here listens for it.
 	bot := &slackbot.Bot{Svc: svc, Log: log, BaseURL: h.BaseURL, EnvFile: *envFile}
 	svc.Notify = bot
-	bot.Start(ctx)
 	var mobileH *mobilehttp.Handler
 	if *mobileFunnel {
 		if dns == "" {
@@ -452,6 +451,8 @@ func main() {
 		h.Mobile = m
 		mobileH = &mobilehttp.Handler{B: m, Host: dns, Log: log}
 	}
+	// Slack handlers can emit events as soon as the bot starts.
+	bot.Start(ctx)
 	h.Slack = bot
 	h.MCP = (&jitmcp.Server{Svc: svc, Resolver: h.Resolver, BaseURL: h.BaseURL, Version: version, Log: log}).Handler()
 	var ln net.Listener
