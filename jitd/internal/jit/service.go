@@ -1038,11 +1038,11 @@ func (s *Service) ApproverLogins(ctx context.Context, w *Workflow) ([]string, er
 	return out, groupsErr
 }
 
-// browserOnly refuses a decision made through Slack on a flow that is
+// browserOnly refuses a decision made through Slack or mobile on a flow that is
 // decided in the browser only. The Slack messages of such a flow carry no
 // buttons; this also covers forms opened before the setting changed.
 func browserOnly(actor Identity, w *Workflow) error {
-	if actor.Via == ViaSlack && w != nil && w.Slack != nil && w.Slack.BrowserOnly {
+	if (actor.Via == ViaSlack || actor.Via == ViaMobile) && w != nil && w.Slack != nil && w.Slack.BrowserOnly {
 		return forbidden("approval flow %q is decided in the browser only", w.Name)
 	}
 	return nil
@@ -1161,7 +1161,7 @@ func (s *Service) Approve(ctx context.Context, actor Identity, id, note string) 
 		return nil, err
 	}
 	return s.grantOutsideLock(ctx, id, func(og *groupsDone) (*AccessRequest, bool, error) {
-		return s.approve(ctx, actor, id, note, og)
+		return s.approve(ctx, actor, id, note, og, nil)
 	})
 }
 
@@ -1211,7 +1211,7 @@ func (s *Service) grantOutsideLock(ctx context.Context, id string, step func(*gr
 // approve is Approve under the service lock. For a grant that includes Okta
 // groups it is called twice: first with og nil, when it saves nothing and
 // reports needGroups, then with the outcome of the Okta calls.
-func (s *Service) approve(ctx context.Context, actor Identity, id, note string, og *groupsDone) (_ *AccessRequest, needGroups bool, _ error) {
+func (s *Service) approve(ctx context.Context, actor Identity, id, note string, og *groupsDone, check decisionCheck) (_ *AccessRequest, needGroups bool, _ error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, w, err := s.loadFor(ctx, actor, id)
@@ -1235,6 +1235,11 @@ func (s *Service) approve(ctx context.Context, actor Identity, id, note string, 
 	}
 	if why := s.stale(ctx, r, w); why != "" {
 		return nil, false, conflict("%s", why)
+	}
+	if check != nil {
+		if err := check(r, w); err != nil {
+			return nil, false, err
+		}
 	}
 	now := s.now()
 	r.ApprovalsRequired = max(1, w.ApprovalsRequired)
@@ -1459,6 +1464,10 @@ func (s *Service) verify(ctx context.Context, r *AccessRequest) bool {
 
 // Decline rejects a pending request.
 func (s *Service) Decline(ctx context.Context, actor Identity, id, note string) (*AccessRequest, error) {
+	return s.decline(ctx, actor, id, note, nil)
+}
+
+func (s *Service) decline(ctx context.Context, actor Identity, id, note string, check decisionCheck) (*AccessRequest, error) {
 	note, err := cleanNote(note)
 	if err != nil {
 		return nil, err
@@ -1483,6 +1492,11 @@ func (s *Service) Decline(ctx context.Context, actor Identity, id, note string) 
 	}
 	if note == "" {
 		return nil, badRequest("a reason is required to decline")
+	}
+	if check != nil {
+		if err := check(r, w); err != nil {
+			return nil, err
+		}
 	}
 	now := s.now()
 	r.Status, r.UpdatedAt = StatusDeclined, now
@@ -1581,6 +1595,10 @@ func (s *Service) revoke(ctx context.Context, actor Identity, id, note string) (
 // Cancel withdraws a pending request. Only the requester may cancel (others
 // decline); nothing was granted yet, so no API call is needed.
 func (s *Service) Cancel(ctx context.Context, actor Identity, id, note string) (*AccessRequest, error) {
+	return s.cancel(ctx, actor, id, note, nil)
+}
+
+func (s *Service) cancel(ctx context.Context, actor Identity, id, note string, check decisionCheck) (*AccessRequest, error) {
 	note, err := cleanNote(note)
 	if err != nil {
 		return nil, err
@@ -1596,6 +1614,11 @@ func (s *Service) Cancel(ctx context.Context, actor Identity, id, note string) (
 	}
 	if !isSelf(actor, r.Requester) {
 		return nil, forbidden("only the requester can cancel a request for %q; approvers and admins decline instead", w.Name)
+	}
+	if check != nil {
+		if err := check(r, w); err != nil {
+			return nil, err
+		}
 	}
 	now := s.now()
 	r.Status, r.UpdatedAt = StatusCancelled, now

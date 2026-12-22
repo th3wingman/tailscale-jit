@@ -202,6 +202,11 @@ func (b *Bot) apply(s Settings, source string) {
 		// workspaces can be told apart (see userProblem).
 		go b.learnTeam(ctx, api)
 	}
+	b.ResumeNotifications()
+}
+
+// ResumeNotifications queues reconciliation without reconnecting Slack.
+func (b *Bot) ResumeNotifications() {
 	select {
 	case b.kick <- struct{}{}:
 	default:
@@ -294,6 +299,11 @@ func (b *Bot) Problem() string {
 func (b *Bot) RequestNote(r *jit.AccessRequest) string {
 	if r.Status != jit.StatusPending || slices.ContainsFunc(r.Slack, func(m jit.SlackMessage) bool { return m.Kind == "channel" }) {
 		return ""
+	}
+	if enabled, err := b.Svc.Store.NotificationsEnabled(jit.SlackNotifications); err != nil {
+		return "Cannot read the Slack notification setting."
+	} else if !enabled {
+		return "Slack notifications are paused for this deployment."
 	}
 	b.pmu.Lock()
 	defer b.pmu.Unlock()
@@ -517,6 +527,11 @@ func (b *Bot) worker(ctx context.Context) {
 func (b *Bot) sync(ctx context.Context, api slack.API, id string) {
 	b.syncMu.Lock()
 	defer b.syncMu.Unlock()
+	// The caller may have fetched api before a disconnect or reconnect; never
+	// post through a client that is no longer the current one.
+	if b.client() != api {
+		return
+	}
 	r := b.Svc.Request(id)
 	if r == nil {
 		return
@@ -527,8 +542,14 @@ func (b *Bot) sync(ctx context.Context, api slack.API, id string) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Gate new channel posts and approver DMs at delivery, including catch-up.
+	// Keep existing cards accurate and never suppress failed-removal alerts.
+	enabled, err := b.Svc.Store.NotificationsEnabled(jit.SlackNotifications)
+	if err != nil {
+		b.log().Error("read Slack notification setting", "err", err)
+	}
 	switch {
-	case w == nil:
+	case w == nil || !enabled:
 	case r.Status == jit.StatusPending && !w.AutoApprove:
 		b.announce(cctx, api, r, w)
 	case (r.Status == jit.StatusApproved || r.Status == jit.StatusScheduled) && r.AutoApproved() && len(r.Slack) == 0:

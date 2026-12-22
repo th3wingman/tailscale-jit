@@ -503,3 +503,50 @@ func TestManifest(t *testing.T) {
 		}
 	}
 }
+
+// Pausing stops new channel posts but keeps Slack connected and existing
+// cards current; resuming posts what is still pending.
+func TestPausedNotificationsCatchUp(t *testing.T) {
+	e := newEnv(t, &jit.WorkflowSlack{Channel: "C0SREONCALL"})
+	if err := e.svc.Store.PutSetting(jit.SlackNotifications, false); err != nil {
+		t.Fatal(err)
+	}
+	first := e.submit(t, agent)
+	e.bot.ResumeNotifications() // an explicit reconcile while paused
+	time.Sleep(200 * time.Millisecond)
+	if n := len(e.fake.PostsTo("C0SREONCALL")); n != 0 {
+		t.Fatalf("posted %d while paused", n)
+	}
+	if !e.bot.Status().Connected() || !e.fake.Connected() {
+		t.Fatal("pausing must not disconnect Slack")
+	}
+	if note := e.bot.RequestNote(e.svc.Request(first.ID)); !strings.Contains(note, "paused") {
+		t.Errorf("note = %q", note)
+	}
+
+	if err := e.svc.Store.PutSetting(jit.SlackNotifications, true); err != nil {
+		t.Fatal(err)
+	}
+	e.bot.ResumeNotifications()
+	waitFor(t, "catch-up post", func() bool { return len(e.fake.PostsTo("C0SREONCALL")) == 1 })
+	if !strings.Contains(blocksJSON(lastPost(t, e.fake, "C0SREONCALL").Message), first.ID) {
+		t.Error("catch-up card is for another request")
+	}
+
+	// A request decided while paused is not announced when delivery resumes.
+	if err := e.svc.Store.PutSetting(jit.SlackNotifications, false); err != nil {
+		t.Fatal(err)
+	}
+	second := e.submit(t, jit.Identity{Login: "maya@example.com", DeviceID: "nMAYA", DeviceName: "maya-laptop"})
+	if _, err := e.svc.Decline(context.Background(), jit.Identity{Login: "sam@example.com", Via: jit.ViaSlack}, second.ID, "no"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Store.PutSetting(jit.SlackNotifications, true); err != nil {
+		t.Fatal(err)
+	}
+	e.bot.ResumeNotifications()
+	time.Sleep(200 * time.Millisecond)
+	if n := len(e.fake.PostsTo("C0SREONCALL")); n != 1 {
+		t.Errorf("posts = %d, want 1 (decided request must stay silent)", n)
+	}
+}

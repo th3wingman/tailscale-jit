@@ -1,0 +1,43 @@
+{{define "content"}}
+<p id="notify-scope">These switches control new approval notifications for <b>everyone on this deployment</b>. Use either channel, both, or neither. They do not change who can approve requests.</p>
+{{range .Data}}
+<section class="card">
+  <form method="post" action="/admin/integrations/notifications/{{.ID}}" class="cardhead">
+    <h2 id="notify-{{.ID}}">{{.Name}}</h2>
+    <button class="btn notify-switch" role="switch" aria-labelledby="notify-{{.ID}}" aria-describedby="notify-scope" aria-checked="{{.Enabled}}" type="submit" name="enabled" value="{{not .Enabled}}">{{if .Enabled}}On{{else}}Off{{end}}</button>
+  </form>
+  <p class="small {{if .Enabled}}muted{{else}}warn{{end}}">{{if .Enabled}}Delivering new approval alerts.{{else}}Paused: no new alerts are sent.{{end}}</p>
+  {{if eq .ID "slack"}}
+  <p>Post requests to configured channels and send approver DMs. Pausing keeps Slack connected, updates existing cards and preserves safety alerts.</p>
+  <a href="/admin/integrations/slack">Configure Slack</a>
+  {{else}}
+  <p>Alert paired Android phones. Pausing keeps devices paired. Users can still review requests in the updated app.</p>
+  <a href="/settings/mobile">Pair or manage my devices</a>
+  {{end}}
+</section>
+{{end}}
+{{if .MobileOn}}
+<section class="card" id="mobile-emergency" data-mobile-emergency>
+  <div class="cardhead"><h2 id="emergency-h">Emergency: Android access</h2><span class="small" id="emergency-state" role="status" aria-live="polite">Checking…</span></div>
+  <p>Separate from alerts. Disabling persists, closes the public Android listener and open connections, and invalidates unused pairing codes and pending challenges. Paired phones are kept until their normal expiry and reconnect after you enable access again.</p>
+  <button class="btn danger" type="button" id="emergency-btn" aria-describedby="emergency-h" disabled>Disable Android access</button>
+  <noscript><p class="warn small">JavaScript is required for this control.</p></noscript>
+</section>
+<section class="card" id="mobile-policy" data-mobile-policy>
+  <h2 id="policy-h">Android approval unlock</h2>
+  <p>Deployment-wide. Android asks for this every time someone approves or declines. The app enforces it; the server cannot attest that the phone did. Applies to newly paired phones, and tightening affects existing ones as described below.</p>
+  <form id="policy-form" aria-describedby="policy-state">
+    <fieldset class="policy-choices">
+      <legend class="sr-only">Required unlock for Android approvals</legend>
+      <label><input type="radio" name="auth_policy" value="screen_lock" disabled> <span><b>Screen lock (default)</b><br><span class="muted small">Strong biometric, or the device PIN, pattern or password.</span></span></label>
+      <label><input type="radio" name="auth_policy" value="biometric" disabled> <span><b>Strong biometric only</b><br><span class="muted small">Fingerprint or face recognition that Android classes as strong. Phones without one cannot approve.</span></span></label>
+    </fieldset>
+    <p><button class="btn" type="submit" id="policy-save" disabled>Save policy</button> <span class="small" id="policy-state" role="status" aria-live="polite">Checking…</span></p>
+  </form>
+  <p class="muted small">Changing the policy invalidates unused pairing codes. Moving to strong biometric only revokes phones paired under screen lock, closes their open connections, and they must pair again. Phones paired before this setting existed count as biometric only.</p>
+</section>
+<script src="/static/mobile-emergency.js" defer></script>
+<script src="/static/mobile-policy.js" defer></script>
+{{end}}
+<p class="muted small">Requests remain available on the web. Resuming delivery can notify people about requests still waiting for approval.</p>
+{{end}}

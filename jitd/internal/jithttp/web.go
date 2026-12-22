@@ -270,8 +270,9 @@ type page struct {
 	Me        *jit.Identity
 	MeErr     string
 	Admin     bool
-	Approver  bool   // approves for at least one flow: shows the approval views
-	SetupBad  bool   // the last setup check failed: marks the Setup link (admins)
+	Approver  bool // approves for at least one flow: shows the approval views
+	SetupBad  bool // the last setup check failed: marks the Setup link (admins)
+	MobileOn  bool
 	SlackOn   bool   // the build has the Slack integration (admins see its page)
 	SlackBad  string // Slack is set up but not connected: why (marks the Slack link)
 	OktaOn    bool   // there is an Okta page (admins)
@@ -315,6 +316,9 @@ func (p *page) tabs() []tab {
 		}
 		out = append(out, t)
 	}
+	if p.MobileOn || p.SlackOn {
+		out = append(out, tab{Key: "notifications", Label: "Notifications"})
+	}
 	if p.OktaOn {
 		t := tab{Key: "okta", Label: "Okta"}
 		if p.OktaDot {
@@ -343,7 +347,7 @@ func (s *Server) renderAdmin(w http.ResponseWriter, r *http.Request, name, title
 }
 
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, name, title, nav string, data any) {
-	p := page{Title: title, Nav: nav, Data: data, Changes: s.Svc.Store.Changes()}
+	p := page{MobileOn: s.Mobile != nil, Title: title, Nav: nav, Data: data, Changes: s.Svc.Store.Changes()}
 	if tab, ok := strings.CutPrefix(nav, "admin-integrations/"); ok {
 		p.Nav, p.Tab = "admin-integrations", tab
 	}
@@ -449,6 +453,9 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 		}
 		s.renderAdmin(w, r, "policy", "Policy snippet", "policy", data)
 	}))
+	if s.Mobile != nil || s.Slack != nil {
+		s.notificationRoutes(mux)
+	}
 	// Integrations: one page per service jitd connects to, as tabs.
 	// Tailscale comes first: nothing works without it.
 	mux.HandleFunc("GET /admin/integrations", func(w http.ResponseWriter, r *http.Request) {

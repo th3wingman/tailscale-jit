@@ -25,6 +25,7 @@ import (
 
 // Server wires the service, caller identity and templates to HTTP.
 type Server struct {
+	Mobile   *jit.Mobile
 	Svc      *jit.Service
 	Resolver jit.Resolver
 	TS       tsapi.Client   // for the attribute passthrough endpoint
@@ -50,6 +51,9 @@ type Server struct {
 // Handler returns the full HTTP handler (API + web UI).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if s.Mobile != nil {
+		s.mobileRoutes(mux)
+	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 

@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/atoonk/tailscale-jit/jitd/internal/mobilehttp"
 	"tailscale.com/tsnet"
 
 	"github.com/atoonk/tailscale-jit/jitd/internal/google"
@@ -53,6 +54,7 @@ func main() {
 	admins := flag.String("admins", "", "comma-separated principals who may manage approval flows and see every request (logins, group:, okta:, tag:); nobody if empty")
 	https := flag.Bool("https", false, "serve HTTPS on :443 with a Tailscale certificate (needs HTTPS enabled for the tailnet); :80 then redirects")
 	extraHosts := flag.String("extra-hosts", "", "comma-separated extra host names jitd answers to, besides its tailnet name and addresses (e.g. a name your own DNS points at it). Links jitd sends still use its tailnet name")
+	mobileFunnel := flag.Bool("mobile-funnel", false, "serve the mobile approver API and event stream on a separate Tailscale Funnel listener (port 8443)")
 	verbose := flag.Bool("verbose", false, "log tsnet backend and every HTTP request")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
@@ -434,6 +436,22 @@ func main() {
 	bot := &slackbot.Bot{Svc: svc, Log: log, BaseURL: h.BaseURL, EnvFile: *envFile}
 	svc.Notify = bot
 	bot.Start(ctx)
+	var mobileH *mobilehttp.Handler
+	if *mobileFunnel {
+		if dns == "" {
+			log.Error("--mobile-funnel needs the node's MagicDNS/HTTPS name")
+			os.Exit(1)
+		}
+		m, err := jit.NewMobile(svc, mobilehttp.Origin(dns))
+		if err != nil {
+			log.Error("mobile setup", "err", err)
+			os.Exit(1)
+		}
+		svc.Notify = jit.Fanout{bot, m} // bot is non-nil here, so no typed-nil entry
+		go m.Run(ctx)
+		h.Mobile = m
+		mobileH = &mobilehttp.Handler{B: m, Host: dns, Log: log}
+	}
 	h.Slack = bot
 	h.MCP = (&jitmcp.Server{Svc: svc, Resolver: h.Resolver, BaseURL: h.BaseURL, Version: version, Log: log}).Handler()
 	var ln net.Listener
@@ -458,6 +476,29 @@ func main() {
 		os.Exit(1)
 	}
 	hs := &http.Server{Handler: h.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	if mobileH != nil {
+		// Keep enrollment off both the plaintext dashboard and the public mux.
+		enroll := mobileH.EnrollmentHandler(h.Resolver)
+		if *https {
+			private := http.NewServeMux()
+			private.Handle(mobilehttp.EnrollmentPath, enroll)
+			private.Handle("/", hs.Handler)
+			hs.Handler = private
+		} else {
+			tlsLn, err := srv.ListenTLS("tcp", ":443")
+			if err != nil {
+				log.Error("mobile enrollment TLS unavailable")
+				os.Exit(1)
+			}
+			private := &http.Server{Handler: enroll, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+			defer private.Close()
+			go func() {
+				if err := private.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Error("mobile enrollment listener stopped")
+				}
+			}()
+		}
+	}
 
 	go func() {
 		svc.ExpireDue()
@@ -479,6 +520,16 @@ func main() {
 		defer cancel()
 		hs.Shutdown(sctx)
 	}()
+
+	if mobileH != nil {
+		// Separate public listener; a failure here (e.g. Funnel not allowed
+		// for this node) must not take down the private service.
+		go func() {
+			if err := mobilehttp.Serve(ctx, srv, mobileH, log); err != nil {
+				log.Error("mobile funnel", "err", err)
+			}
+		}()
+	}
 
 	log.Info("serving", "url", h.BaseURL+"/")
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
