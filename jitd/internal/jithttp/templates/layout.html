@@ -17,6 +17,7 @@
   <nav>
     <a href="/" {{if eq .Nav "overview"}}class="on"{{end}}>Overview</a>
     <a href="/requests" {{if eq .Nav "requests"}}class="on"{{end}}>My requests</a>
+    {{if and .MobileOn .Me (not .Me.Tagged) (not .Me.Via)}}<a href="/settings/mobile" {{if eq .Nav "mobile"}}class="on" aria-current="page"{{end}}>Mobile approvals</a>{{end}}
     <a href="/help" {{if eq .Nav "help"}}class="on"{{end}}>Help</a>
     {{if .Admin}}
     <div class="group">Manage</div>

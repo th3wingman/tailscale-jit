@@ -1,0 +1,25 @@
+{{define "content"}}
+<h1>Mobile approvals</h1>
+<p class="sub">Approve or decline requests from your phone. Account: <b>{{.Data.Login}}</b></p>
+<div class="grid2 wide-left">
+<section class="card" aria-labelledby="pair-h">
+  <h2 id="pair-h">Pair a phone</h2>
+  <p>Pair only your own phone, while connected to this tailnet as the same user. Pairing lasts 24 hours. The single-use code gives access to your approval inbox, so keep it private. Creating a new code invalidates the previous one.</p>
+  <p id="policy" class="callout-static">{{if eq .Data.Policy "biometric"}}<b>Required unlock: strong biometric only</b> (fingerprint or face recognized by Android as strong). A PIN, pattern or password is not accepted for approvals.{{else}}<b>Required unlock: screen lock</b>: a strong biometric, or your device PIN, pattern or password. A screen lock must be set up on the phone.{{end}} Android asks every time you approve or decline; the app enforces this, and the server does not verify what the phone does.</p>
+  <p class="muted small">Pair while the phone is connected to your tailnet through Tailscale VPN: enrollment uses the private address. After pairing, the phone talks to this deployment over its public Android address, so the VPN can be off. A tightened policy makes affected phones pair again.</p>
+  <p><button class="btn primary" type="button" id="pair">Create pairing code</button></p>
+  <div id="manual" class="mobile-code" hidden>
+    <p id="origin" class="muted small"></p>
+    <label for="code">Enter this JSON in the mobile app within five minutes. It is cleared from this page automatically.</label>
+    <textarea readonly rows="8" autocomplete="off" spellcheck="false" id="code"></textarea>
+    <p><button class="btn sm" type="button" id="copy">Copy</button> <button class="btn sm" type="button" id="hide">Hide code</button></p>
+  </div>
+</section>
+<section class="card" aria-labelledby="dev-h">
+  <div class="cardhead"><h2 id="dev-h">Enrolled devices</h2><button class="btn sm" type="button" id="refresh">Refresh</button></div>
+  <ul id="devices" class="mobile-devices" aria-live="polite"></ul>
+</section>
+</div>
+<p id="status" class="mobile-status" role="status" aria-live="polite"></p>
+<script src="/settings/mobile.js" defer></script>
+{{end}}

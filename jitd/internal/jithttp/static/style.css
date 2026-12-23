@@ -70,6 +70,10 @@ main { flex: 1; min-width: 0; padding: 34px 40px 60px; max-width: 1280px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 18px; }
 .cardhead { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; }
 .cardhead h2 { margin: 0; }
+.btn.notify-switch { gap: 8px; border-radius: 24px; min-width: 86px; min-height: 44px; }
+.btn.notify-switch:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.notify-switch::before { content: ""; width: 30px; height: 18px; border-radius: 12px; background: radial-gradient(circle at 9px center, white 6px, transparent 7px) #727780; }
+.notify-switch[aria-checked=true]::before { background: radial-gradient(circle at 21px center, white 6px, transparent 7px) var(--accent); }
 .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: var(--radius); padding: 36px; text-align: center; color: var(--muted); }
 .none { color: var(--muted); padding: 14px 0 6px; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 18px; }
@@ -378,3 +382,18 @@ details.more[open] > summary { margin-bottom: 10px; }
 .prefs .seg button:last-child { border-radius: 0 6px 6px 0; }
 @media (max-width: 860px) { .prefs { margin-top: 0; } }
 :root[data-theme="dark"] pre.code { background: #121110; }
+
+/* mobile approvals */
+.mobile-code { margin-top: 8px; }
+.mobile-code label { display: block; margin-bottom: 6px; }
+.mobile-code textarea { font: 0.75rem/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; resize: vertical; }
+.mobile-devices { list-style: none; margin: 0; padding: 0; }
+.mobile-devices li { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.mobile-devices li:first-child { border-top: 0; }
+.mobile-status { min-height: 1.4em; }
+.mobile-status.bad { color: var(--bad); font-weight: 500; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.policy-choices { border: 0; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 10px; }
+.policy-choices label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.policy-choices input { margin-top: 4px; }
