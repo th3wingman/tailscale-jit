@@ -55,7 +55,7 @@ func enrollMobile(t *testing.T, m *Mobile, user Identity) (MobileDevice, *ecdsa.
 	d, k, e, _ := enrollWithCert(t, m, user)
 	return d, k, e.Token
 }
-func enrollWithCert(t *testing.T, m *Mobile, user Identity) (MobileDevice, *ecdsa.PrivateKey, MobileEnrollment, *x509.Certificate) {
+func enrollWithCert(t *testing.T, m *Mobile, user Identity, renewal ...bool) (MobileDevice, *ecdsa.PrivateKey, MobileEnrollment, *x509.Certificate) {
 	t.Helper()
 	p, err := m.Pair(user)
 	if err != nil {
@@ -100,7 +100,7 @@ func enrollWithCert(t *testing.T, m *Mobile, user Identity) (MobileDevice, *ecds
 	if _, err := m.Enroll(user, p.Secret, pub, same, pub, same); MobileStatus(err) != 403 {
 		t.Fatal("same key accepted")
 	}
-	e, err := m.Enroll(user, p.Secret, pub, sig, tk, proof)
+	e, err := m.EnrollWithRenewal(user, p.Secret, pub, sig, tk, proof, len(renewal) == 1 && renewal[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,10 +398,12 @@ func TestMobilePush(t *testing.T) {
 	if list, err := m.List(ctx, d); err != nil || len(list.Requests) != 0 {
 		t.Fatal("resolved request still in inbox")
 	}
+	// This enrollment belongs to the requester: W5's read-only history
+	// receives terminal hints even though its legacy inbox stays empty.
 	select {
 	case <-hidden:
-		t.Fatal("unrelated removal hint")
-	case <-time.After(20 * time.Millisecond):
+	case <-time.After(time.Second):
+		t.Fatal("requester missing history resolution hint")
 	}
 }
 

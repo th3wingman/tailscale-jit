@@ -25,12 +25,14 @@ import (
 
 // Backend is implemented by *jit.Mobile.
 type Backend interface {
-	Enroll(id jit.Identity, secret, publicKey, signature, transportKey, transportSignature string) (jit.MobileEnrollment, error)
+	EnrollWithRenewal(id jit.Identity, secret, publicKey, signature, transportKey, transportSignature string, renewal bool) (jit.MobileEnrollment, error)
+	Renew(ctx context.Context, d jit.MobileDevice, certDER []byte) (jit.MobileRenewal, error)
 	ClientLifetime(*x509.Certificate) (<-chan struct{}, error)
 	SwitchState() (bool, <-chan struct{})
 	Authenticate(token string, certDER []byte) (jit.MobileDevice, error)
 	Subscribe(d jit.MobileDevice) (<-chan struct{}, func(), error)
 	List(ctx context.Context, d jit.MobileDevice) (jit.MobileList, error)
+	History(ctx context.Context, d jit.MobileDevice) (jit.MobileHistory, error)
 	Detail(ctx context.Context, d jit.MobileDevice, id string) (jit.MobileDetail, error)
 	Decide(ctx context.Context, d jit.MobileDevice, id, action, nonce, signature, note string) (jit.MobileResult, error)
 }
@@ -60,7 +62,9 @@ type Handler struct {
 	enrollRL   limiter // all enrollment attempts (per source and global)
 	authFailRL limiter // failed credentials, per source
 	decideRL   limiter // per device
-	readRL     limiter // per device
+	renewRL    limiter // per device; bounds certificate issuance and retries
+	readRL     limiter // per device, shared by inbox, history and detail
+	logRL      limiter // fixed keys only; bound generic operational warnings
 }
 
 // Handler returns the router. Everything else is 404/405.
@@ -74,7 +78,9 @@ func (h *Handler) Handler() http.Handler {
 	h.perDevice = map[string]int{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /push/v1/events", h.events)
+	mux.HandleFunc("POST /mobile/v1/renew", h.auth(h.renew))
 	mux.HandleFunc("GET /mobile/v1/requests", h.auth(h.list))
+	mux.HandleFunc("GET /mobile/v1/history", h.auth(h.history))
 	mux.HandleFunc("GET /mobile/v1/requests/{id}", h.auth(h.detail))
 	mux.HandleFunc("POST /mobile/v1/requests/{id}/approve", h.auth(h.decide("approve")))
 	mux.HandleFunc("POST /mobile/v1/requests/{id}/decline", h.auth(h.decide("decline")))
@@ -93,7 +99,7 @@ func (h *Handler) wrap(next http.Handler) http.Handler {
 			writeErr(w, http.StatusMisdirectedRequest, "unknown_host", "unknown host")
 			return
 		}
-		if r.URL.RawQuery != "" {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
 			writeErr(w, http.StatusBadRequest, "bad_request", "no query accepted")
 			return
 		}
@@ -171,8 +177,16 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 	case st >= 500 && st != 500:
 		writeErr(w, st, "unavailable", "temporarily unavailable")
 	default:
-		h.Log.Error("mobile backend failure")
+		h.warn("mobile backend unavailable")
 		writeErr(w, http.StatusInternalServerError, "internal", "internal error")
+	}
+}
+
+// Only fixed messages reach operational logs, never raw backend errors,
+// credentials, identities, addresses, request IDs or review/history contents.
+func (h *Handler) warn(message string) {
+	if h.logRL.allow(message, 1, time.Minute) {
+		h.Log.Warn(message)
 	}
 }
 
@@ -231,7 +245,9 @@ func (h *Handler) enroll(w http.ResponseWriter, r *http.Request, resolver jit.Re
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := h.B.Enroll(id, req.Secret, req.PublicKey, req.Signature, req.TransportKey, req.TransportSignature)
+	caps := r.Header.Values("X-JIT-Renewal")
+	renewal := len(caps) == 1 && caps[0] == "1"
+	res, err := h.B.EnrollWithRenewal(id, req.Secret, req.PublicKey, req.Signature, req.TransportKey, req.TransportSignature, renewal)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -269,6 +285,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (jit.Mobi
 		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many attempts")
 		return jit.MobileDevice{}, false
 	}
+	h.warn("mobile credential rejected")
 	writeErr(w, http.StatusUnauthorized, "unauthorized", "credential required or rejected")
 	return jit.MobileDevice{}, false
 }
@@ -280,6 +297,28 @@ func (h *Handler) auth(f func(http.ResponseWriter, *http.Request, jit.MobileDevi
 			f(w, r, d)
 		}
 	}
+}
+
+func (h *Handler) renew(w http.ResponseWriter, r *http.Request, d jit.MobileDevice) {
+	if !h.renewRL.allow(d.ID, 20, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
+		return
+	}
+	// Require an empty JSON object, not null, an array, or caller key material.
+	var req map[string]json.RawMessage
+	if !decode(w, r, &req) {
+		return
+	}
+	if req == nil || len(req) != 0 {
+		writeErr(w, http.StatusBadRequest, "bad_request", "empty JSON object required")
+		return
+	}
+	res, err := h.B.Renew(r.Context(), d, r.TLS.PeerCertificates[0].Raw)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request, d jit.MobileDevice) {
@@ -296,6 +335,30 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, d jit.MobileDevic
 	// paused, send those clients an empty snapshot instead of leaking alerts.
 	if res.NotificationsPaused && r.Header.Get("X-JIT-Notification-Policy") != "1" {
 		res = jit.MobileList{Requests: []jit.MobileReview{}}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) history(w http.ResponseWriter, r *http.Request, d jit.MobileDevice) {
+	if !h.readRL.allow(d.ID, 120, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
+		return
+	}
+	// GET accepts neither a JSON object nor ignored caller-supplied bytes.
+	// Read at most one byte so even chunked bodies cannot consume unbounded
+	// work. The existing server read deadline bounds a stalled sender.
+	var one [1]byte
+	if n, err := io.ReadFull(r.Body, one[:]); n != 0 || err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "bad_request", "no body accepted")
+		return
+	}
+	// Older clients reject unknown JSON fields. Opt in on this request only.
+	values := r.Header.Values("X-JIT-History-Context")
+	d.HistoryContext = len(values) == 1 && values[0] == "1"
+	res, err := h.B.History(r.Context(), d)
+	if err != nil {
+		h.fail(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -401,14 +464,16 @@ func (h *Handler) events(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	c.SetReadLimit(512)
 	// Only reads control frames (ping/pong/close); data from the client ends the stream.
-	ctx, stop := context.WithCancel(h.Ctx)
+	ctx, stop := context.WithDeadline(h.Ctx, time.Unix(d.Expires, 0))
 	defer stop()
 	go func() {
 		select {
 		case <-d.Revoked():
-			c.CloseNow()
 		case <-ctx.Done():
 		}
+		// Also interrupt blocked writes/pings exactly at the presented leaf's
+		// expiry; rotating the enrollment must not prolong this stream.
+		c.CloseNow()
 	}()
 	go func() {
 		defer stop()

@@ -40,9 +40,10 @@ func (in *mobileInbox) add(v MobileReview) {
 }
 
 type mobileInboxScan struct {
-	device MobileDevice
-	actor  Identity
-	next   mobileInbox
+	device         MobileDevice
+	actor          Identity
+	next           mobileInbox
+	historyChanged bool
 }
 
 const mobilePageSize = 128
@@ -105,7 +106,9 @@ func (m *Mobile) recheckPage(ctx context.Context, sweep *mobileSweep) {
 	for _, id := range ids {
 		batch[id] = true
 	}
-	if len(batch) > 0 && !m.fanout(ctx, batch, false) {
+	// Even an empty pending page must clear formerly visible resolved
+	// requests. fanoutSeen bounds that extra work to each device's seen IDs.
+	if !m.fanoutSeen(ctx, batch, false, true) {
 		return
 	}
 	if len(ids) < mobilePageSize || next >= sweep.through {

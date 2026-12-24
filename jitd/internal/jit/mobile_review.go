@@ -181,7 +181,19 @@ func (m *Mobile) List(ctx context.Context, d MobileDevice) (MobileList, error) {
 	if !m.activeLocked(d) {
 		return MobileList{}, m.inactiveLocked(d)
 	}
-	m.pending[d] = seen
+	// A read by one connection must not acknowledge a change on every
+	// other stream using this enrollment. Once subscribed, only fanout owns
+	// the stream snapshot; HTTP reads still return their fresh local view.
+	streaming := false
+	for _, subscriber := range m.streams {
+		if subscriber == d {
+			streaming = true
+			break
+		}
+	}
+	if _, seeded := m.pending[d]; !streaming || !seeded {
+		m.pending[d] = seen
+	}
 	return out, nil
 }
 func (m *Mobile) Detail(ctx context.Context, d MobileDevice, id string) (MobileDetail, error) {

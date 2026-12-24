@@ -81,7 +81,9 @@ func Serve(ctx context.Context, srv *tsnet.Server, h *Handler, log *slog.Logger)
 	}
 	cfg := funnelTLS(h, lc.GetCertificate)
 	return serveWhileEnabled(ctx, h, log, func() (net.Listener, error) {
-		return srv.ListenFunnel("tcp", fmt.Sprintf(":%d", Port), tsnet.FunnelOnly(), tsnet.FunnelTLSConfig(cfg))
+		// MagicDNS resolves the same hostname to the node's tailnet IP while
+		// the VPN is on. Listen on both paths with the same mandatory mTLS.
+		return srv.ListenFunnel("tcp", fmt.Sprintf(":%d", Port), tsnet.FunnelTLSConfig(cfg))
 	})
 }
 
@@ -110,7 +112,7 @@ func serveWhileEnabled(ctx context.Context, h *Handler, log *slog.Logger, listen
 			MaxHeaderBytes:    16 << 10,
 			// No WriteTimeout: it would also kill healthy upgraded streams;
 			// stream writes carry their own deadlines.
-			// Trusted client source from the Funnel ingress, not from headers.
+			// Attribute requests to the transport peer, never to HTTP headers.
 			ConnContext: connContext,
 			ConnState:   connectionGuard(h.B),
 			ErrorLog:    quietHTTPLog,
@@ -139,14 +141,21 @@ func serveWhileEnabled(ctx context.Context, h *Handler, log *slog.Logger, listen
 // TLS parser errors can contain attacker-controlled content.
 var quietHTTPLog = log.New(io.Discard, "", 0)
 
-// connContext attaches the trusted client source from the Funnel ingress
-// (never from headers) to each connection's context.
+// Use the original client address for Funnel and the TCP peer for direct
+// tailnet connections. Never use a Funnel relay's address as the client.
 func connContext(ctx context.Context, c net.Conn) context.Context {
 	if tc, ok := c.(*tls.Conn); ok {
 		c = tc.NetConn()
 	}
-	if fc, ok := c.(*ipn.FunnelConn); ok && fc.Src.IsValid() {
-		return WithSource(ctx, fc.Src.Addr())
+	if fc, ok := c.(*ipn.FunnelConn); ok {
+		if fc.Src.IsValid() {
+			return WithSource(ctx, fc.Src.Addr())
+		}
+	} else if peer, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		// Tailnet addresses identify nodes, even within the same IPv6 /64.
+		if addr := peer.AddrPort().Addr(); addr.IsValid() {
+			return context.WithValue(ctx, srcCtxKey{}, addr.Unmap().String())
+		}
 	}
 	return context.WithValue(ctx, srcCtxKey{}, "unknown")
 }

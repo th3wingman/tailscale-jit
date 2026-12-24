@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/atoonk/tailscale-jit/jitd/internal/jit"
 	"github.com/atoonk/tailscale-jit/jitd/internal/tsapi"
 	"github.com/coder/websocket"
+	"tailscale.com/ipn"
 )
 
 type testTailnet struct{ tsapi.Client }
@@ -47,7 +49,7 @@ func testMobile(t *testing.T) (*jit.Mobile, *Handler) {
 	return m, &Handler{Host: "example.com", B: m, Log: slog.Default()}
 }
 
-func privatePair(t *testing.T, m *jit.Mobile, h *Handler) (string, tls.Certificate) {
+func privatePair(t *testing.T, m *jit.Mobile, h *Handler, renewal ...string) (string, tls.Certificate) {
 	t.Helper()
 	id := jit.Identity{Login: "user@example.com", DeviceID: "n1"}
 	p, err := m.Pair(id)
@@ -82,6 +84,9 @@ func privatePair(t *testing.T, m *jit.Mobile, h *Handler) (string, tls.Certifica
 	handler := h.EnrollmentHandler(jit.ResolverFunc(func(context.Context, *http.Request) (jit.Identity, error) { return id, nil }))
 	for _, url := range []string{"http://example.com", "https://example.com"} {
 		req := httptest.NewRequest("POST", url+EnrollmentPath, bytes.NewReader(body))
+		if renewal != nil {
+			req.Header["X-Jit-Renewal"] = renewal
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		if req.TLS == nil {
@@ -105,6 +110,38 @@ func privatePair(t *testing.T, m *jit.Mobile, h *Handler) (string, tls.Certifica
 	}
 	t.Fatal("missing TLS")
 	return "", tls.Certificate{}
+}
+
+type tcpPeer struct {
+	net.Conn
+	addr string
+}
+
+func (c tcpPeer) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(c.addr))
+}
+
+func TestMobileConnectionSource(t *testing.T) {
+	direct := tcpPeer{addr: "100.64.0.1:1234"}
+	for _, tc := range []struct {
+		name string
+		conn net.Conn
+		want string
+	}{
+		{"direct", direct, "100.64.0.1"},
+		{"direct IPv6", tcpPeer{addr: "[fd7a:115c:a1e0::42]:1234"}, "fd7a:115c:a1e0::42"},
+		{"Funnel", &ipn.FunnelConn{Conn: direct, Src: netip.MustParseAddrPort("192.0.2.1:5678")}, "192.0.2.1"},
+		{"missing Funnel source", &ipn.FunnelConn{Conn: direct}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := connContext(t.Context(), tls.Server(tc.conn, &tls.Config{}))
+			r := httptest.NewRequestWithContext(ctx, "GET", "/mobile/v1/requests", nil)
+			r.Header.Set("X-Forwarded-For", "192.0.2.99")
+			if got := srcKey(r); got != tc.want {
+				t.Fatalf("source = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestConnectionLimit(t *testing.T) {
@@ -185,6 +222,7 @@ func TestFunnelSecurity(t *testing.T) {
 	srv := httptest.NewUnstartedServer(h.Handler())
 	srv.Config.ErrorLog = quietHTTPLog
 	srv.Config.ConnState = connectionGuard(m)
+	srv.Config.ConnContext = connContext
 	srv.TLS = funnelTLS(h, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return nil, nil })
 	srv.StartTLS()
 	defer srv.Close()
