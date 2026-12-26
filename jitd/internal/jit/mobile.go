@@ -95,18 +95,23 @@ type MobileEnrollment struct {
 	Expires    int64  `json:"expires"`
 }
 type MobileDevice struct {
-	OwnCancel bool   `json:"-"` // request-scoped capability, never a grant
-	ID        string `json:"id"`
-	Node      string `json:"node,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Expires   int64  `json:"expires"`
-	tokenHash string
-	revoked   <-chan struct{}
+	OwnCancel      bool   `json:"-"` // request-scoped capability, never a grant
+	HistoryContext bool   `json:"-"` // response shape only, not a visibility grant
+	ID             string `json:"id"`
+	Node           string `json:"node,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Expires        int64  `json:"expires"`
+	tokenHash      string
+	certHash       string // presented TLS leaf; renewal never extends this capability
+	revoked        <-chan struct{}
 }
 type mobileRecord struct {
 	ID, Login, PublicKey, CertHash, Node, Name string
 	AuthPolicy                                 string
 	Expires                                    int64
+	// Only replacement public DER is retained, for lost-response recovery.
+	ClientCert, PreviousCertHash string `json:",omitempty"`
+	PreviousExpires              int64  `json:",omitempty"`
 }
 type mobileState struct {
 	Instance, Origin string
@@ -217,6 +222,12 @@ func (m *Mobile) saveLocked(devices map[string]mobileRecord, disabled, restrictO
 	return err
 }
 func (m *Mobile) Enroll(id Identity, secret, publicKey, signature, transportKey, transportSignature string) (MobileEnrollment, error) {
+	return m.EnrollWithRenewal(id, secret, publicKey, signature, transportKey, transportSignature, false)
+}
+
+// EnrollWithRenewal keeps the v3 proof and pairing lifetime unchanged. Only
+// the private HTTP handler's exact capability header selects the longer TTL.
+func (m *Mobile) EnrollWithRenewal(id Identity, secret, publicKey, signature, transportKey, transportSignature string, renewal bool) (MobileEnrollment, error) {
 	var empty MobileEnrollment
 	if len(secret) != 43 {
 		return empty, mobileUnauthorized
@@ -255,7 +266,11 @@ func (m *Mobile) Enroll(id Identity, secret, publicKey, signature, transportKey,
 	if count >= 8 || len(devices) >= 1024 {
 		return empty, mobileLimited
 	}
-	e := MobileEnrollment{Instance: m.instance, Login: p.Login, Enrollment: mobileRandom(), Token: mobileRandom(), Expires: now + 86400}
+	ttl := int64(86400)
+	if renewal {
+		ttl = mobileRenewalTTL
+	}
+	e := MobileEnrollment{Instance: m.instance, Login: p.Login, Enrollment: mobileRandom(), Token: mobileRandom(), Expires: now + ttl}
 	der, err := issueClientCert(transportKey, now, e.Expires)
 	if err != nil {
 		return empty, err
@@ -302,17 +317,21 @@ func (m *Mobile) Authenticate(token string, certDER []byte) (MobileDevice, error
 	if m.disabled {
 		return MobileDevice{}, mobileDisabled
 	}
-	if !ok || !mobilePolicyAllows(m.authPolicy, r.AuthPolicy) || r.CertHash != mobileHash(certDER) || r.Expires <= m.svc.now().Unix() {
+	pin := mobileHash(certDER)
+	expires := r.certExpiry(pin)
+	cert, err := x509.ParseCertificate(certDER)
+	now := m.svc.now()
+	if !ok || !mobilePolicyAllows(m.authPolicy, r.AuthPolicy) || expires <= now.Unix() || err != nil || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) || cert.NotAfter.Unix() != expires {
 		return MobileDevice{}, mobileUnauthorized
 	}
 	if m.revoked[hash] == nil {
 		m.revoked[hash] = make(chan struct{})
 	}
-	return MobileDevice{ID: r.ID, Expires: r.Expires, tokenHash: hash, revoked: m.revoked[hash]}, nil
+	return MobileDevice{ID: r.ID, Expires: expires, tokenHash: hash, certHash: pin, revoked: m.revoked[hash]}, nil
 }
 func (m *Mobile) activeLocked(d MobileDevice) bool {
 	r, ok := m.devices[d.tokenHash]
-	return !m.disabled && d.revoked != nil && d.revoked == m.revoked[d.tokenHash] && ok && mobilePolicyAllows(m.authPolicy, r.AuthPolicy) && r.CertHash != "" && r.ID == d.ID && r.Expires > m.svc.now().Unix()
+	return !m.disabled && d.revoked != nil && d.revoked == m.revoked[d.tokenHash] && ok && mobilePolicyAllows(m.authPolicy, r.AuthPolicy) && d.certHash != "" && r.certExpiry(d.certHash) == d.Expires && r.ID == d.ID && d.Expires > m.svc.now().Unix()
 }
 func (m *Mobile) record(d MobileDevice) (mobileRecord, error) {
 	m.mu.Lock()
@@ -413,19 +432,27 @@ func (m *Mobile) closeInvalidLocked() {
 	}
 }
 
-// Commit only a fresh, authorized snapshot. A concurrent List may already
-// have delivered it, or revocation may have ended this enrollment.
+// Commit only a fresh, authorized stream snapshot. HTTP reads do not
+// acknowledge peer streams, and revocation may have ended this enrollment.
 func (m *Mobile) notifyInbox(d MobileDevice, next mobileInbox) {
+	m.notifyInboxChanged(d, next, false)
+}
+
+func (m *Mobile) notifyInboxChanged(d MobileDevice, next mobileInbox, historyChanged bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.activeLocked(d) {
 		return
 	}
 	seen, ok := m.pending[d]
-	if !ok || seen.digest == next.digest {
+	if !ok || (seen.digest == next.digest && !historyChanged) {
 		return
 	}
 	m.pending[d] = next
+	m.hintLocked(d)
+}
+
+func (m *Mobile) hintLocked(d MobileDevice) {
 	for ch, subscriber := range m.streams {
 		if subscriber == d {
 			select {
@@ -510,6 +537,10 @@ func (m *Mobile) run(ctx context.Context, refresh <-chan time.Time) {
 // Retry on owner or pending-index lookup failure. No hints are sent without
 // a fresh membership check, including during reconciliation.
 func (m *Mobile) fanout(ctx context.Context, ids map[string]bool, reconcile bool) bool {
+	return m.fanoutSeen(ctx, ids, reconcile, false)
+}
+
+func (m *Mobile) fanoutSeen(ctx context.Context, ids map[string]bool, reconcile, recheckSeen bool) bool {
 	m.mu.Lock()
 	active := make(map[MobileDevice]bool)
 	for _, d := range m.streams {
@@ -542,14 +573,43 @@ func (m *Mobile) fanout(ctx context.Context, ids map[string]bool, reconcile bool
 		if !seeded { // revoked after record lookup
 			continue
 		}
+		// Lifecycle hints also refresh visible history, even when a request
+		// was never in this device's actionable inbox. Do this independently
+		// of the pending digest, after the fresh owner/role checks.
+		historyChanged := m.historyChanged(ctx, rec.actor(), ids)
+		if reconcile && !historyChanged {
+			// Overflow can drop the terminal ID itself. Reconcile visible
+			// history too, without broadcasting to unrelated enrollments or
+			// retaining any history content between passes.
+			history, err := m.History(ctx, d)
+			if err != nil {
+				if MobileStatus(err) >= 500 {
+					return false
+				}
+				continue
+			}
+			historyChanged = len(history.Requests) > 0 || history.Truncated
+		}
 		if full {
-			scans = append(scans, mobileInboxScan{device: d, actor: rec.actor(), next: newMobileInbox()})
+			scans = append(scans, mobileInboxScan{device: d, actor: rec.actor(), next: newMobileInbox(), historyChanged: historyChanged})
 			continue
 		}
-		for id := range ids {
+		batch := ids
+		if recheckSeen {
+			batch = maps.Clone(ids)
+			if batch == nil {
+				batch = make(map[string]bool)
+			}
+			// Pending-index pages cannot contain a request that resolved
+			// while its event was dropped. Revisit the bounded seen set too.
+			for id := range seen.versions {
+				batch[id] = true
+			}
+		}
+		for id := range batch {
 			seen.remove(id)
 		}
-		for id := range ids {
+		for id := range batch {
 			if ctx.Err() != nil {
 				return false
 			}
@@ -560,14 +620,14 @@ func (m *Mobile) fanout(ctx context.Context, ids map[string]bool, reconcile bool
 		if ctx.Err() != nil {
 			return false
 		}
-		m.notifyInbox(d, seen)
+		m.notifyInboxChanged(d, seen, historyChanged)
 	}
 	if len(scans) > 0 {
 		if err := m.reconcilePending(ctx, scans); err != nil || ctx.Err() != nil {
 			return false
 		}
 		for _, scan := range scans {
-			m.notifyInbox(scan.device, scan.next)
+			m.notifyInboxChanged(scan.device, scan.next, scan.historyChanged)
 		}
 	}
 	return true

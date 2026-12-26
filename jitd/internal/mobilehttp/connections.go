@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 )
 
 // Bound handshakes and idle HTTP connections. Attach a single watcher at
@@ -49,11 +50,17 @@ func connectionGuard(b Backend) func(net.Conn, http.ConnState) {
 			done := make(chan struct{})
 			tracked[c] = done
 			go func() {
+				// The enrollment may be renewed while this TLS connection is
+				// idle or processing a request. Its leaf lifetime never changes.
+				expire := time.NewTimer(time.Until(cs.PeerCertificates[0].NotAfter))
+				defer expire.Stop()
 				select {
 				case <-done:
+					return
 				case <-revoked:
-					tc.NetConn().Close()
+				case <-expire.C:
 				}
+				tc.NetConn().Close()
 			}()
 		case http.StateClosed, http.StateHijacked:
 			if _, ok := tracked[c]; !ok {

@@ -15,7 +15,7 @@ func mobileHuman(id Identity) bool {
 }
 
 // The trust anchor is the enrolled leaf fingerprint, NOT an issuer. Discard
-// the one-use issuer key immediately; neither key nor leaf needs persistence.
+// the one-use issuer key immediately; only replacement public DER is persisted.
 func issueClientCert(key string, now, expires int64) ([]byte, error) {
 	spki, err := mobileEncoding.DecodeString(key)
 	if err != nil {
@@ -56,7 +56,7 @@ func (m *Mobile) ClientLifetime(cert *x509.Certificate) (<-chan struct{}, error)
 	now := m.svc.now()
 	if !m.disabled && !now.Before(cert.NotBefore) && now.Before(cert.NotAfter) {
 		for hash, r := range m.devices {
-			if r.CertHash == pin && r.Expires > now.Unix() && mobilePolicyAllows(m.authPolicy, r.AuthPolicy) {
+			if expires := r.certExpiry(pin); expires > now.Unix() && cert.NotAfter.Unix() == expires && mobilePolicyAllows(m.authPolicy, r.AuthPolicy) {
 				if m.revoked[hash] == nil {
 					m.revoked[hash] = make(chan struct{})
 				}
@@ -80,7 +80,10 @@ func (m *Mobile) SwitchState() (disabled bool, changed <-chan struct{}) {
 var mobileDisabled = newErr(503, "disabled", "mobile access disabled")
 
 func (m *Mobile) inactiveLocked(d MobileDevice) error {
-	if r, ok := m.devices[d.tokenHash]; ok && r.Expires > m.svc.now().Unix() {
+	if m.disabled {
+		return mobileDisabled
+	}
+	if r, ok := m.devices[d.tokenHash]; ok && d.Expires > m.svc.now().Unix() && r.certExpiry(d.certHash) == d.Expires && mobilePolicyAllows(m.authPolicy, r.AuthPolicy) {
 		return mobileDisabled
 	}
 	return mobileUnauthorized

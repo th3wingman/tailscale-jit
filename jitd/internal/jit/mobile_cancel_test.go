@@ -211,9 +211,14 @@ func TestMobileCancelStreamIsolation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing removal hint")
 	}
+	// W5 adds read-only requester history to legacy enrollments too. The
+	// generic terminal hint grants no cancellation or pending visibility.
 	select {
 	case <-old:
-		t.Fatal("legacy stream received cancel-only hint")
-	case <-time.After(30 * time.Millisecond):
+	case <-time.After(time.Second):
+		t.Fatal("legacy requester missing history resolution hint")
+	}
+	if out, err := m.List(ctx, legacy); err != nil || len(out.Requests) != 0 {
+		t.Fatal("history hint changed legacy pending scope", err)
 	}
 }

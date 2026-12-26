@@ -1353,6 +1353,52 @@ refused. Bodies written for an earlier release, with `attribute`,
 `okta_groups` and `google_groups` at the top level, still work; answers
 always use `grants`.
 
+### Mobile history
+
+Paired clients can read the last 24 hours of request outcomes at
+`GET /mobile/v1/history`. Only the requester and currently eligible mobile
+approvers can see a row. Results are newest first, limited to 200 entries
+and 1 MiB, with `truncated` set if any rows were omitted.
+
+Send `X-JIT-History-Context: 1` to include the request reason and any human
+approval comments or decline reason. Without the header, the original
+response shape is unchanged. History is read-only and never includes
+signing challenges, raw audit records or enforcement errors.
+
+### Mobile enrollment renewal
+
+With `-mobile-funnel`, mobile clients use a separate, narrowly routed public
+HTTPS listener on port 8443. Private `POST /mobile/v1/enroll` still requires
+Tailscale identity, the five-minute pairing code and both v3 key proofs.
+Without a capability header it issues the legacy 24-hour enrollment. Exactly
+one `X-JIT-Renewal: 1` header opts into 90 days (7,776,000 seconds); the body,
+proof format and pairing-code lifetime are unchanged. Old servers ignore it.
+
+At 30 days (2,592,000 seconds) or less remaining, send public
+`POST /mobile/v1/renew` with JSON `{}`, the current enrolled mTLS leaf and the
+existing bearer in `Authorization`. No caller key or other body fields are
+accepted. Success is exactly `{"expires":<unix seconds>,"client_cert":<DER>}`,
+where DER uses the same unpadded URL-safe base64 encoding as enrollment.
+Expiry becomes server time plus 90 days. Early renewal returns 409, old
+servers return 404, and normal authentication, rate limits and generic errors
+apply. Tailnet membership, revocation, suspension and authentication policy
+remain enforced; renewal never changes the decision-signing requirements.
+
+The server atomically stores replacement public DER, its pin and the previous
+pin with its original expiry. Retrying through that still-valid previous leaf
+returns the exact committed response, including after restart, without another
+extension. The token, device/enrollment identity and both handset keys stay
+the same. Old HTTP connections, request capabilities and WebSockets expire
+with their presented leaf, not with the replacement. Revocation and policy
+changes apply to both pins.
+
+Clients must validate the replacement and durably save it for the matching
+session before activation. On network, TLS, API or storage failure, retain the
+old session and retry with backoff before its original expiry; never fall back
+to weaker authentication. Do not log request credentials or renewal responses.
+Downgrading a server binary is not a renewal recovery strategy: older versions
+cannot replay replacement DER for a lost response.
+
 ## Development
 
 ```sh
